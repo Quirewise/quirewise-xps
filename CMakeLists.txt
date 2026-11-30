@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(QuirewiseXps VERSION 0.4.0 LANGUAGES C)
+project(QuirewiseXps VERSION 0.8.0 LANGUAGES C)
 
 # XPS/OpenXPS FixedPage reader built on the v0.4 core ZIP/XML utilities.
 
