@@ -31,7 +31,7 @@ target_compile_features(quirewise_xps PUBLIC c_std_11)
 target_include_directories(quirewise_xps
     PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
-target_link_libraries(quirewise_xps PUBLIC Quirewise::Core)
+target_link_libraries(quirewise_xps PUBLIC Quirewise::Core Quirewise::Types)
 
 if(MSVC)
     target_compile_options(quirewise_xps PRIVATE /W4)
