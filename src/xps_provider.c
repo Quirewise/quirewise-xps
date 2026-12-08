@@ -373,6 +373,6 @@ const QwProvider *quirewise_xps_provider(void) {
     return &qw_xps_provider_descriptor;
 }
 
-int quirewise_xps_register(QwError *error) {
+QwStatus quirewise_xps_register(QwError *error) {
     return qw_registry_register(&qw_xps_provider_descriptor, error);
 }
