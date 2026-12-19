@@ -365,7 +365,7 @@ static const QwProvider qw_xps_provider_descriptor = {
     {NULL, 0, QW_VIEW_MASK(QW_VIEW_FIXED), QW_VIEW_MASK(QW_VIEW_FIXED), 0,
      QW_TIER_T3, QW_QUALITY_C, NULL},
     {0, 0, 0, 0, 0, 0, 0},
-    {"conformance/xps", NULL, 0, "reports/xps.json"},
+    {"corpus/quirewise-xps/xps@1.0", NULL, 0, "reports/quirewise-xps/xps.json"},
     NULL,
     0};
 

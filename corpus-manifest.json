@@ -1,0 +1,50 @@
+{
+ "schema_version": "1.0",
+ "description": "Quirewise corpus owned by quirewise-xps.",
+ "entries": [
+  {
+   "id": "xps-text-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "7093a37d33cf94c51f6d703ad447d42c938f27f290069d9ff833204d8d0072fa",
+   "size": 2132,
+   "format": "xps",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "v0.4 XPS provider: Glyphs text page",
+   "path": "tests/fixtures/sample.xps",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "pdf",
+     "docx",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "xps-image-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "97f9cf20e07a3fba4cc2386363cafabc122a7f94a6a356150cc75d1e00441d70",
+   "size": 2554,
+   "format": "xps",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "v0.4 XPS provider: ImageBrush + Glyphs",
+   "path": "tests/fixtures/image.xps",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "pdf",
+     "docx"
+    ]
+   }
+  }
+ ]
+}

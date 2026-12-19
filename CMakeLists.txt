@@ -11,6 +11,8 @@ else()
 endif()
 
 include(CTest)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 if(NOT TARGET Quirewise::Core)
     if(QUIREWISE_CORE_SOURCE_DIR)
@@ -30,7 +32,8 @@ set_target_properties(quirewise_xps PROPERTIES
 target_compile_features(quirewise_xps PUBLIC c_std_11)
 target_include_directories(quirewise_xps
     PUBLIC
-        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(quirewise_xps PUBLIC Quirewise::Core Quirewise::Types)
 
 if(MSVC)
@@ -39,6 +42,30 @@ else()
     target_compile_options(quirewise_xps PRIVATE -Wall -Wextra -Wpedantic
         -Wshadow -Wstrict-prototypes -Wmissing-prototypes)
 endif()
+
+install(TARGETS quirewise_xps EXPORT QuirewiseXpsTargets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(FILES LICENSE README.md
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/QuirewiseXps")
+install(EXPORT QuirewiseXpsTargets
+    FILE QuirewiseXpsTargets.cmake
+    NAMESPACE Quirewise::
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/QuirewiseXps")
+configure_package_config_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/QuirewiseXpsConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/QuirewiseXpsConfig.cmake"
+    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/QuirewiseXps")
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/QuirewiseXpsConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/QuirewiseXpsConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/QuirewiseXpsConfigVersion.cmake"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/QuirewiseXps")
 
 if(BUILD_TESTING)
     add_executable(quirewise_xps_test tests/xps_test.c)
