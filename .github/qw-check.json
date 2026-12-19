@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.0",
+  "repo": "quirewise-xps",
+  "package": "xps",
+  "optional": {
+    "performance-observation": "off",
+    "extended-samples": "off"
+  }
+}
