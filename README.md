@@ -16,3 +16,12 @@ ctest --test-dir build --output-on-failure
 ```
 
 Part of the Quirewise 15-package source tree. See the workspace README for the full build and release instructions.
+
+## M5 optional QWIR and generic Graphics target
+
+The default build above is unchanged. An experimental M5 candidate surface is
+available separately with `-DQUIREWISE_XPS_BUILD_QWIR=ON`, yielding
+`Quirewise::XpsQwir` and `include/quirewise/xps/xps_ir.h`. It imports XPS into
+the `org.quirewise.xps` QWIR dialect and projects supported pages to a
+finished `QgrDisplayList` for any registered Render backend, without PDF or
+the PDF SDK. See [docs/M5-XPS-QWIR.md](docs/M5-XPS-QWIR.md).
