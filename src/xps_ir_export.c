@@ -445,12 +445,19 @@ static QwirStatus qw_xps_export_collect(QwXpsExport *export) {
     export->pages = (QwXpsExportedPage *)calloc(total == 0u ? 1u : total,
                                                 sizeof(*export->pages));
     if (export->pages == NULL) return QWIR_E_NOMEM;
+    /* Error classification must not depend on object traversal order: an
+       unsupported preserved Issue in any position outranks a placeholder or
+       other malformed object encountered earlier. */
+    for (index = 0u; index < total; ++index) {
+        QwirObjectInfo info;
+        if (qwir_snapshot_object_at(export->snapshot, index, &info) == QWIR_OK &&
+            info.type == export->ids->issue) return QWIR_E_UNSUPPORTED;
+    }
     for (index = 0u; index < total; ++index) {
         QwirObjectInfo info;
         QwirValue value;
         QwXpsExportedPage *page;
         if (qwir_snapshot_object_at(export->snapshot, index, &info) != QWIR_OK) continue;
-        if (info.type == export->ids->issue) return QWIR_E_UNSUPPORTED;
         if (info.type != export->ids->page) continue;
         page = &export->pages[export->page_count];
         memset(page, 0, sizeof(*page));

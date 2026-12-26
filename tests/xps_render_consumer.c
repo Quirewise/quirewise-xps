@@ -1171,6 +1171,45 @@ static void test_export_roundtrip(QwirContext *ctx, const QwirXpsDialectIds *ids
                   "snapshot with preserved unsupported Issues refuses export without output");
             qwir_snapshot_release(unsupported);
         }
+        {
+            QwirSnapshot *missing_page =
+                import_fixture(ctx, ids, "m5_missing_page.xps", report);
+            if (missing_page != NULL) {
+                QwirTransaction *txn = NULL;
+                QwirSnapshot *without_issue = NULL;
+                QwirObjectId issue_object = QWIR_OBJECT_ID_NONE;
+                uint32_t i, n = qwir_snapshot_object_count(missing_page);
+                out = (uint8_t *)(uintptr_t)1u;
+                size = 99u;
+                CHECK(qwir_xps_export_qwir(missing_page, ids, &out, &size) ==
+                          QWIR_E_UNSUPPORTED && out == NULL && size == 0u,
+                      "Issue outranks an earlier missing-page placeholder");
+                for (i = 0u; i < n; ++i) {
+                    QwirObjectInfo info;
+                    if (qwir_snapshot_object_at(missing_page, i, &info) == QWIR_OK &&
+                        info.type == ids->issue) {
+                        issue_object = info.id;
+                        break;
+                    }
+                }
+                CHECK(issue_object != QWIR_OBJECT_ID_NONE &&
+                          qwir_txn_begin(ctx, missing_page, &txn) == QWIR_OK &&
+                          txn != NULL &&
+                          qwir_txn_delete_object(txn, issue_object) == QWIR_OK &&
+                          qwir_txn_commit(txn, &without_issue) == QWIR_OK &&
+                          without_issue != NULL,
+                      "test fixture removes its only Issue to isolate malformed state");
+                if (without_issue != NULL) {
+                    out = (uint8_t *)(uintptr_t)1u;
+                    size = 99u;
+                    CHECK(qwir_xps_export_qwir(without_issue, ids, &out, &size) ==
+                              QWIR_E_CORRUPT && out == NULL && size == 0u,
+                          "missing placeholder without any Issue is still corrupt");
+                    qwir_snapshot_release(without_issue);
+                }
+                qwir_snapshot_release(missing_page);
+            }
+        }
         out = (uint8_t *)(uintptr_t)1u;
         size = 99u;
         CHECK(qwir_xps_export_qwir(NULL, ids, &out, &size) == QWIR_E_INVALID_ARGUMENT &&
