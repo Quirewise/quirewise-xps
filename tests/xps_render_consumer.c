@@ -789,7 +789,8 @@ static void test_edit_undo_save_reopen(QwirContext *ctx,
                                        const QwirXpsDialectIds *ids,
                                        QwReport *report) {
     QwirSnapshot *old_snapshot = import_fixture(ctx, ids, "m5_shared.xps", report);
-    QwirObjectId draw1, draw2, old_image, new_image;
+    QwirObjectId draw1 = QWIR_OBJECT_ID_NONE, draw2 = QWIR_OBJECT_ID_NONE;
+    QwirObjectId old_image = QWIR_OBJECT_ID_NONE, new_image = QWIR_OBJECT_ID_NONE;
     QwirTransaction *txn = NULL;
     QwirSnapshot *edited = NULL, *reopened_binary = NULL, *reopened_text = NULL;
     QwirSnapshot *reopened_xps = NULL;

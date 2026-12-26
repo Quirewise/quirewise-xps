@@ -517,8 +517,16 @@ static QwStatus qw_xps_emit_glyphs(QwXpsProjector *p, QwirObjectId object) {
             goto done;
         }
         gid = qwf_truetype_gid_for_code(font_data, font_size, scalar);
+        if (gid == 0u) {
+            char detail[160];
+            snprintf(detail, sizeof(detail),
+                     "embedded font has no mapping for U+%04lX at scalar %zu; glyph run not projected",
+                     (unsigned long)scalar, scalar_index);
+            status = qw_xps_warn_glyph(p, detail);
+            goto done;
+        }
         advance = qwf_truetype_advance_1000(font_data, font_size, gid);
-        if (gid != 0u) {
+        {
             QwfOutline outline;
             size_t first, count;
             memset(&outline, 0, sizeof(outline));
@@ -556,7 +564,7 @@ static QwStatus qw_xps_emit_glyphs(QwXpsProjector *p, QwirObjectId object) {
                     qwf_outline_free(&outline);
                     status = appended;
                     goto done;
-                }
+                } else outline_failed = 1;
             }
             qwf_outline_free(&outline);
         }

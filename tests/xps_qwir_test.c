@@ -353,6 +353,33 @@ static void test_glyph_font(QwirContext *context, const QwirXpsDialectIds *ids) 
         }
     }
     qgr_display_list_destroy(graphics);
+    {
+        QwirTransaction *txn = NULL;
+        QwirSnapshot *mixed = NULL;
+        QwirValue text = qwir_value_string("A\xe4\xb8\xad" "A", 5);
+        QwirStatus edit = qwir_txn_begin(context, snapshot, &txn);
+        if (edit == QWIR_OK) edit = qwir_txn_set_property(txn, glyph, "text", &text);
+        if (edit == QWIR_OK) edit = qwir_txn_commit(txn, &mixed);
+        else if (txn) qwir_txn_release(txn);
+        CHECK(edit == QWIR_OK && mixed, "mixed-coverage run commits");
+        if (mixed) {
+            qw_report_reset(report);
+            graphics = NULL;
+            CHECK(qwir_xps_page_to_graphics(mixed, ids, 0u, &graphics, report) == QW_STATUS_OK &&
+                      graphics && !qgr_display_list_command_count(graphics) &&
+                      report_has_code(report, "xps.glyphs_not_projected"),
+                  "a missing middle scalar cannot silently shift the remaining glyphs");
+            {
+                const QwWarning *warning = qw_report_warning(report, 0u);
+                CHECK(warning && warning->message && strstr(warning->message, "U+4E2D at scalar 1"),
+                      "missing mapping identifies the scalar and its zero-based position");
+            }
+            value = prop(mixed, glyph, "text");
+            CHECK(value_is_string(&value, "A\xe4\xb8\xad" "A"), "retain the complete Unicode run");
+            qgr_display_list_destroy(graphics);
+            qwir_snapshot_release(mixed);
+        }
+    }
     qwir_snapshot_release(snapshot);
 
     qw_report_reset(report);
@@ -382,7 +409,7 @@ static void test_glyph_font(QwirContext *context, const QwirXpsDialectIds *ids) 
 
 static void test_unicode(QwirContext *context, const QwirXpsDialectIds *ids) {
     static const char *const texts[3] = {
-        "A\xe4\xb8\xad\xf0\x9f\x98\x80" "B",
+        "A\xe4\xb8\xad\xf0\x9f\x98\x80\x42",
         "Caf\xc3\xa9 e\xcc\x81 \xce\xa9",
         "ASCII tail"
     };
