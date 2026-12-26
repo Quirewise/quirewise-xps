@@ -346,6 +346,15 @@ def glyph_missing_font_fixture():
     package(HERE / "m5_font_missing.xps", parts)
 
 
+def escape_fixture():
+    body = """ <Glyphs OriginX="32" OriginY="72" FontRenderingEmSize="18" UnicodeString="&lt;A&amp;B&gt; &quot;Q&quot; &apos;x&apos; 中😀"/>"""
+    parts = {"[Content_Types].xml": CONTENT_TYPES, "_rels/.rels": ROOT_RELS,
+             "FixedDocumentSequence.fdseq": FDSEQ,
+             "Documents/1/FixedDocument.fdoc": fdoc(["Pages/1.fpage"], 400, 300),
+             "Documents/1/Pages/1.fpage": fpage(body)}
+    package(HERE / "m5_escape.xps", parts)
+
+
 if __name__ == "__main__":
     (HERE / "cyan.png").write_bytes(solid_payload(0, 255, 255))
     (HERE / "demo.ttf").write_bytes(DEMO_TTF)
@@ -358,3 +367,4 @@ if __name__ == "__main__":
     unsupported_fixture()
     glyph_fixture()
     glyph_missing_font_fixture()
+    escape_fixture()

@@ -32,6 +32,11 @@ All public entry points are in `include/quirewise/xps/xps_ir.h`:
   finished `QgrDisplayList`; the caller destroys it with
   `qgr_display_list_destroy`. Image payloads are copied into Graphics
   resources. The target uses only public IR, Graphics, Font, Core and Types APIs.
+- `qwir_xps_export_qwir` rebuilds a self-contained OPC package from a
+  supported snapshot; caller releases the malloc-owned result with
+  `qwir_xps_export_free`. It returns `QWIR_E_UNSUPPORTED` with no bytes when
+  the snapshot contains Issue objects or unsupported resource metadata, so an
+  unreified extension is never silently dropped.
 
 The consumer registers any `QwRenderBackend` it owns and calls
 `qwrender_graphics`. Render's scheduler, clipping/save-restore ordering and
@@ -98,6 +103,33 @@ decode context) reconstructs the same graph and renders byte-identical
 frames. QWB preserves revision; QWIR text prototype reopens as its documented
 text revision.
 
+## XPS package writeback
+
+`qwir_xps_export_qwir(snapshot, ids, &bytes, &size)` uses Core's deterministic
+stored-ZIP writer and emits a complete OPC package: `[Content_Types].xml`,
+`_rels/.rels`, `FixedDocumentSequence.fdseq`,
+`Documents/1/FixedDocument.fdoc`, one `Documents/1/Pages/N.fpage` per
+contiguous ascending `Page.order`, then referenced image/font parts. Points
+are converted back to DIP (`/0.75`). Rectangles become closed axis-aligned
+`PathGeometry`; Canvas clip rectangles retain their point-to-DIP geometry.
+An `ImageDraw` becomes a Canvas-clipped Path with its destination viewport as
+the ImageBrush Viewport and an equal path rectangle; the stored clip stays
+the intersection rectangle so cropping remains lossless without stretching.
+An embedded font becomes `FontUri="/Resources/Fonts/font-N.ttf"`. Resource
+objects are written once and all referring draws use the same absolute part
+URI; shared QWIR Image identity survives re-import.
+
+XML attribute text is escaped for ampersand, angle brackets, double/single
+quotes while UTF-8 Unicode remains unchanged. Export points/paint/opacity are
+serialized at round-trip precision; QWIR colors quantize to 8-bit XPS hex
+values as the format requires. The same semantic snapshot always produces
+the same ZIP bytes (fixed 1980 entry metadata, insertion order, stored
+entries). Re-importing the generated package reconstructs the same draw
+counts and renders byte-identical frames; exporting that reopened snapshot
+again is byte-identical. After rebinding one draw to a new cyan Image,
+export writes two Image parts and re-import renders the edited frame
+byte-identically, while the original snapshot remains unchanged.
+
 ## Diagnostics and unsupported content
 
 Recoverable unsupported/missing conditions do not fail the whole import.
@@ -139,7 +171,7 @@ presented as a blank successful page.
 
 ## Not yet in this slice
 
-Out of scope for this candidate: XPS package writeback, stroke/fill rules for
+Out of scope for this candidate: stroke/fill rules for
 non-rectangular and curved paths, matrix contents for JPEG/TIFF/WDP image
 codecs, tiling/cropped Viewbox, nested Canvas resources, obfuscated `.odttf`
 fonts, CFF/OpenType/TTC programs, glyph shaping/Indices/AdvanceWidths and

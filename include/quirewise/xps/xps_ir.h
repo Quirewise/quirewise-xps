@@ -149,6 +149,24 @@ QWXPS_IR_API QwStatus qwir_xps_page_to_graphics(
     const QwirSnapshot *snapshot, const QwirXpsDialectIds *ids,
     uint32_t page_index, QgrDisplayList **out_graphics, QwReport *report);
 
+/*
+ * Rebuilds a self-contained XPS OPC package from a QWIR snapshot produced or
+ * edited in this dialect. Supported export model: present pages with
+ * contiguous order 0..N-1 and no Issue objects (an Issue marks content this
+ * slice cannot faithfully rewrite, so export refuses with QWIR_E_UNSUPPORTED
+ * rather than dropping it). RectFill, ImageDraw and GlyphDraw are emitted in
+ * ascending order; clip_* becomes Canvas.Clip RectangleGeometry; page-space
+ * point geometry is converted back to 96-DPI XPS DIP. Image and Font payloads
+ * are written once per referenced resource object. Deterministic stored ZIP
+ * entries use fixed metadata, so unchanged snapshots export byte-identically.
+ * The output is allocated by malloc and released with qwir_xps_export_free.
+ * On any failure *out_data is NULL and *out_size is 0.
+ */
+QWXPS_IR_API QwirStatus qwir_xps_export_qwir(
+    const QwirSnapshot *snapshot, const QwirXpsDialectIds *ids,
+    uint8_t **out_data, size_t *out_size);
+QWXPS_IR_API void qwir_xps_export_free(uint8_t *data);
+
 #ifdef __cplusplus
 }
 #endif

@@ -22,6 +22,7 @@
 
 static int checks;
 static int failures;
+static uint32_t snapshot_type_count(const QwirSnapshot *snapshot, QwirTypeId type);
 
 #define CHECK(cond, message)                                                \
     do {                                                                    \
@@ -791,7 +792,10 @@ static void test_edit_undo_save_reopen(QwirContext *ctx,
     QwirObjectId draw1, draw2, old_image, new_image;
     QwirTransaction *txn = NULL;
     QwirSnapshot *edited = NULL, *reopened_binary = NULL, *reopened_text = NULL;
+    QwirSnapshot *reopened_xps = NULL;
     QwRenderFrame old_frame, undo_frame, edited_frame, reopened_frame;
+    uint8_t *xps_bytes = NULL;
+    size_t xps_size = 0u;
     size_t cyan_size = 0u;
     uint8_t *cyan;
     uint8_t *binary = NULL;
@@ -937,6 +941,30 @@ static void test_edit_undo_save_reopen(QwirContext *ctx,
             qwrender_frame_free(&reopened_frame);
         }
     }
+    CHECK(qwir_xps_export_qwir(edited, ids, &xps_bytes, &xps_size) == QWIR_OK &&
+              xps_bytes != NULL && xps_size > 0u,
+          "edited snapshot writes back as a self-contained XPS package");
+    if (xps_bytes != NULL) {
+        qw_report_reset(report);
+        CHECK(qwir_xps_import_qwir(ctx, ids, xps_bytes, xps_size,
+                                   &reopened_xps, report) == QWIR_OK &&
+                  reopened_xps != NULL && qw_report_warning_count(report) == 0u,
+              "written-back XPS with replacement resource reopens cleanly");
+        if (reopened_xps != NULL) {
+            CHECK(snapshot_type_count(reopened_xps, ids->image) == 2u &&
+                      snapshot_type_count(reopened_xps, ids->image_draw) == 2u,
+                  "edited XPS contains both distinct image resources and both draws");
+            memset(&reopened_frame, 0, sizeof(reopened_frame));
+            status = render_snapshot(reopened_xps, ids, 400, 300, 225.0,
+                                     &reopened_frame, report);
+            CHECK(status == QW_RENDER_STATUS_OK && reopened_frame.bytes == edited_frame.bytes &&
+                      memcmp(reopened_frame.pixels, edited_frame.pixels, edited_frame.bytes) == 0,
+                  "XPS writeback preserves the edited reference and rendered pixels");
+            qwrender_frame_free(&reopened_frame);
+        }
+        qwir_xps_export_free(xps_bytes);
+    }
+    qwir_snapshot_release(reopened_xps);
     qwir_snapshot_release(reopened_text);
     qwir_snapshot_release(reopened_binary);
     qwrender_frame_free(&edited_frame);
@@ -1006,6 +1034,150 @@ static void test_glyph_frame(QwirContext *ctx, const QwirXpsDialectIds *ids,
     qwir_snapshot_release(snapshot);
 }
 
+static uint32_t snapshot_type_count(const QwirSnapshot *snapshot, QwirTypeId type) {
+    uint32_t index, total = qwir_snapshot_object_count(snapshot), count = 0u;
+    for (index = 0u; index < total; ++index) {
+        QwirObjectInfo info;
+        if (qwir_snapshot_object_at(snapshot, index, &info) == QWIR_OK &&
+            info.type == type) ++count;
+    }
+    return count;
+}
+
+static int snapshot_has_glyph_text(const QwirSnapshot *snapshot,
+                                   const QwirXpsDialectIds *ids,
+                                   const char *expected) {
+    size_t expected_size = strlen(expected);
+    uint32_t index, total = qwir_snapshot_object_count(snapshot);
+    for (index = 0u; index < total; ++index) {
+        QwirObjectInfo info;
+        QwirValue text;
+        if (qwir_snapshot_object_at(snapshot, index, &info) == QWIR_OK &&
+            info.type == ids->glyph_draw &&
+            qwir_snapshot_get_property(snapshot, info.id, "text", &text) == QWIR_OK &&
+            text.kind == QWIR_VALUE_STRING &&
+            text.as.string.size == expected_size &&
+            memcmp(text.as.string.data, expected, expected_size) == 0) return 1;
+    }
+    return 0;
+}
+
+static void test_export_roundtrip(QwirContext *ctx, const QwirXpsDialectIds *ids,
+                                  QwReport *report) {
+    static const struct {
+        const char *name;
+        int width, height;
+        double origin_y;
+    } cases[] = {
+        {"sample.xps", 816, 1056, 792.0},
+        {"m5_text.xps", 420, 220, 165.0},
+        {"m5_brush.xps", 400, 300, 225.0},
+        {"m5_shared.xps", 400, 300, 225.0},
+        {"m5_transform.xps", 400, 300, 225.0},
+        {"m5_glyphs.xps", 400, 300, 225.0},
+        {"m5_escape.xps", 400, 300, 225.0}
+    };
+    size_t c;
+    for (c = 0u; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        QwirSnapshot *original = import_fixture(ctx, ids, cases[c].name, report);
+        QwirSnapshot *reopened = NULL;
+        uint8_t *packed = NULL, *again = NULL;
+        size_t packed_size = 0u, again_size = 0u;
+        QwRenderFrame before, after;
+        QwRenderStatus status;
+        QwirStatus exported;
+        const QwirTypeId types[] = {
+            ids->page, ids->image, ids->font, ids->rect_fill,
+            ids->image_draw, ids->glyph_draw, ids->issue
+        };
+        size_t t;
+        memset(&before, 0, sizeof(before));
+        memset(&after, 0, sizeof(after));
+        if (original == NULL) continue;
+        exported = qwir_xps_export_qwir(original, ids, &packed, &packed_size);
+        CHECK(exported == QWIR_OK && packed != NULL && packed_size > 64u &&
+                  packed[0] == 'P' && packed[1] == 'K',
+              "supported snapshot exports deterministic XPS pair");
+        if (exported != QWIR_OK || packed == NULL) {
+            if (packed != NULL) qwir_xps_export_free(packed);
+            qwir_snapshot_release(original);
+            continue;
+        }
+        {
+            const char *dir = getenv("QW_M5_EXPORT_DIR");
+            if (dir != NULL && dir[0] != '\0') {
+                char path[1024];
+                FILE *file;
+                snprintf(path, sizeof(path), "%s/%s", dir, cases[c].name);
+                file = fopen(path, "wb");
+                CHECK(file != NULL, "optional exported package dump opens");
+                if (file != NULL) {
+                    CHECK(fwrite(packed, 1u, packed_size, file) == packed_size,
+                          "optional exported package dump completes");
+                    fclose(file);
+                }
+            }
+        }
+        status = render_snapshot(original, ids, cases[c].width, cases[c].height,
+                                 cases[c].origin_y, &before, report);
+        CHECK(status == QW_RENDER_STATUS_OK, "original snapshot renders before export");
+        qw_report_reset(report);
+        CHECK(qwir_xps_import_qwir(ctx, ids, packed, packed_size, &reopened, report) ==
+                  QWIR_OK && reopened != NULL && qwir_snapshot_revision(reopened) == 2u,
+              "exported XPS package re-imports into QWIR");
+        if (reopened != NULL) {
+            CHECK(qw_report_warning_count(report) == 0u,
+                  "export round-trip introduces no import warning");
+            if (strcmp(cases[c].name, "m5_escape.xps") == 0) {
+                CHECK(snapshot_has_glyph_text(reopened, ids,
+                    "<A&B> \"Q\" 'x' \xe4\xb8\xad\xf0\x9f\x98\x80"),
+                    "XML attribute escaping round-trips ampersand, angle brackets, quotes and Unicode");
+            }
+            for (t = 0u; t < sizeof(types) / sizeof(types[0]); ++t) {
+                CHECK(snapshot_type_count(original, types[t]) ==
+                          snapshot_type_count(reopened, types[t]),
+                      "export round-trip preserves each XPS dialect object count");
+            }
+            memset(&after, 0, sizeof(after));
+            status = render_snapshot(reopened, ids, cases[c].width, cases[c].height,
+                                     cases[c].origin_y, &after, report);
+            CHECK(status == QW_RENDER_STATUS_OK && after.bytes == before.bytes &&
+                      memcmp(after.pixels, before.pixels, before.bytes) == 0,
+                  "re-imported XPS renders byte-identical full frame");
+            if (qwir_xps_export_qwir(reopened, ids, &again, &again_size) == QWIR_OK &&
+                again != NULL) {
+                CHECK(again_size == packed_size &&
+                          memcmp(again, packed, packed_size) == 0,
+                      "export after re-import is byte-identical deterministic archive");
+            } else {
+                CHECK(0, "re-export succeeds");
+            }
+        }
+        qwir_xps_export_free(again);
+        qwir_xps_export_free(packed);
+        if (status == QW_RENDER_STATUS_OK) qwrender_frame_free(&after);
+        qwrender_frame_free(&before);
+        qwir_snapshot_release(reopened);
+        qwir_snapshot_release(original);
+    }
+    {
+        QwirSnapshot *unsupported = import_fixture(ctx, ids, "m5_unsupported.xps", report);
+        uint8_t *out = (uint8_t *)(uintptr_t)1u;
+        size_t size = 99u;
+        if (unsupported != NULL) {
+            CHECK(qwir_xps_export_qwir(unsupported, ids, &out, &size) ==
+                      QWIR_E_UNSUPPORTED && out == NULL && size == 0u,
+                  "snapshot with preserved unsupported Issues refuses export without output");
+            qwir_snapshot_release(unsupported);
+        }
+        out = (uint8_t *)(uintptr_t)1u;
+        size = 99u;
+        CHECK(qwir_xps_export_qwir(NULL, ids, &out, &size) == QWIR_E_INVALID_ARGUMENT &&
+                  out == NULL && size == 0u,
+              "export rejects NULL snapshot and clears output");
+    }
+}
+
 int main(void) {
     QwirContext *ctx = NULL;
     QwirXpsDialectIds ids = QWIR_XPS_DIALECT_IDS_INIT;
@@ -1027,6 +1199,7 @@ int main(void) {
     test_shared_frame(ctx, &ids, report);
     test_edit_undo_save_reopen(ctx, &ids, report);
     test_glyph_frame(ctx, &ids, report);
+    test_export_roundtrip(ctx, &ids, report);
 
     missing = import_fixture(ctx, &ids, "m5_missing_image.xps", report);
     CHECK(missing != NULL, "missing-image page imports");

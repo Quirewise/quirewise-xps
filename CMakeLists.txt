@@ -121,7 +121,8 @@ if(QUIREWISE_XPS_BUILD_QWIR)
     add_library(quirewise_xps_qwir ${QW_LIBRARY_TYPE}
         src/xps_ir_dialect.c
         src/xps_ir_import.c
-        src/xps_ir_graphics.c)
+        src/xps_ir_graphics.c
+        src/xps_ir_export.c)
     add_library(Quirewise::XpsQwir ALIAS quirewise_xps_qwir)
     set_target_properties(quirewise_xps_qwir PROPERTIES
         EXPORT_NAME XpsQwir
