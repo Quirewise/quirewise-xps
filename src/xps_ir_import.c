@@ -37,8 +37,10 @@ typedef struct QwXpsImport {
     QwZip *zip;
     QwXpsImageEntry *images;
     size_t image_count, image_capacity;
+    QwXpsImageEntry *fonts;
+    size_t font_count, font_capacity;
     unsigned page_serial, image_serial, rect_serial, image_draw_serial;
-    unsigned glyph_serial, issue_serial;
+    unsigned font_serial, glyph_serial, issue_serial;
     int64_t next_order;
     char page_source[512];
     QwirObjectId page_object;
@@ -588,6 +590,65 @@ static QwirStatus qw_xps_get_image(QwXpsImport *imp, const char *source,
     return QWIR_OK;
 }
 
+static QwirStatus qw_xps_get_font(QwXpsImport *imp, const char *source,
+                                  QwirObjectId *out_font, int *found) {
+    size_t i;
+    QwBuffer data;
+    const QwZipEntry *entry;
+    QwError error;
+    QwStatus host;
+    QwirStatus status;
+    QwirObjectId object;
+    char detail[640];
+    *found = 0;
+    for (i = 0; i < imp->font_count; ++i) {
+        if (strcmp(imp->fonts[i].source, source) == 0) {
+            *out_font = imp->fonts[i].object;
+            *found = 1;
+            return QWIR_OK;
+        }
+    }
+    entry = qw_zip_find(imp->zip, source);
+    if (entry == NULL) {
+        (void)snprintf(detail, sizeof(detail), "embedded FontUri part is missing: %s", source);
+        return qw_xps_issue(imp, "xps.font_missing", detail, source);
+    }
+    qw_buffer_init(&data);
+    qw_error_clear(&error);
+    host = qw_zip_read(imp->zip, entry, &data, &error);
+    if (host != QW_STATUS_OK || data.size == 0u) {
+        qw_buffer_free(&data);
+        (void)snprintf(detail, sizeof(detail), "embedded FontUri part cannot be read: %s", source);
+        return qw_xps_issue(imp, "xps.font_unreadable", detail, source);
+    }
+    status = qw_xps_add_object(imp, imp->ids->font, "font",
+                               &imp->font_serial, &object);
+    if (status == QWIR_OK) status = qw_xps_assign(imp, object, "media_type",
+        qwir_value_string("font/ttf", 8u));
+    if (status == QWIR_OK) status = qw_xps_assign(imp, object, "data",
+        qwir_value_bytes(data.data, data.size));
+    if (status == QWIR_OK) status = qw_xps_assign(imp, object, "source",
+        qwir_value_string(source, strlen(source)));
+    qw_buffer_free(&data);
+    if (status != QWIR_OK) return status;
+    if (imp->font_count == imp->font_capacity) {
+        size_t capacity = imp->font_capacity == 0u ? 4u : imp->font_capacity * 2u;
+        QwXpsImageEntry *grown = (QwXpsImageEntry *)realloc(
+            imp->fonts, capacity * sizeof(*grown));
+        if (grown == NULL) return QWIR_E_NOMEM;
+        imp->fonts = grown;
+        imp->font_capacity = capacity;
+    }
+    imp->fonts[imp->font_count].source = (char *)malloc(strlen(source) + 1u);
+    if (imp->fonts[imp->font_count].source == NULL) return QWIR_E_NOMEM;
+    memcpy(imp->fonts[imp->font_count].source, source, strlen(source) + 1u);
+    imp->fonts[imp->font_count].object = object;
+    ++imp->font_count;
+    *out_font = object;
+    *found = 1;
+    return QWIR_OK;
+}
+
 static int qw_xps_path_rect(const QwXmlNode *path, double rect[4]) {
     const QwXmlNode *data = qw_xps_find_child(path, "Path.Data");
     const QwXmlNode *geometry;
@@ -959,7 +1020,7 @@ static QwirStatus qw_xps_process_glyphs(QwXpsImport *imp,
     double origin_x[1], origin_y[1], em[1];
     double rgba[4] = {0.0, 0.0, 0.0, 1.0};
     double page_x, page_y, page_size;
-    QwirObjectId object;
+    QwirObjectId object, font_object = QWIR_OBJECT_ID_NONE;
 
     if (!qw_xps_element_transform(imp, parent, glyphs, "Glyphs", &state, &status) ||
         status != QWIR_OK) return status;
@@ -1007,11 +1068,37 @@ static QwirStatus qw_xps_process_glyphs(QwXpsImport *imp,
     page_x = (state.sx * origin_x[0] + state.tx) * QW_XPS_DIP_TO_PT;
     page_y = (state.sy * origin_y[0] + state.ty) * QW_XPS_DIP_TO_PT;
     page_size = state.sy * em[0] * QW_XPS_DIP_TO_PT;
+    if (font_uri != NULL && font_uri[0] != '\0') {
+        char font_path[512];
+        size_t font_length = strlen(font_uri);
+        if (font_length > 6u &&
+            strcmp(font_uri + font_length - 6u, ".odttf") == 0) {
+            status = qw_xps_issue(imp, "xps.font_unsupported",
+                                  "obfuscated .odttf fonts are not supported yet",
+                                  imp->page_source);
+            if (status != QWIR_OK) return status;
+        } else if (!qw_xps_normalize_part(imp->page_source, font_uri,
+                                          font_path, sizeof(font_path))) {
+            status = qw_xps_issue(imp, "xps.font_unsupported",
+                                  "FontUri is not a valid package part reference",
+                                  imp->page_source);
+            if (status != QWIR_OK) return status;
+        } else {
+            int found = 0;
+            status = qw_xps_get_font(imp, font_path, &font_object, &found);
+            if (status != QWIR_OK) return status;
+            if (!found) font_object = QWIR_OBJECT_ID_NONE;
+        }
+    }
 
     status = qw_xps_add_object(imp, imp->ids->glyph_draw, "glyph",
                                &imp->glyph_serial, &object);
     if (status == QWIR_OK) status = qw_xps_assign(imp, object, "page",
         qwir_value_object_ref(imp->ids->page, imp->page_object));
+    if (status == QWIR_OK && font_object != QWIR_OBJECT_ID_NONE) {
+        status = qw_xps_assign(imp, object, "font",
+            qwir_value_object_ref(imp->ids->font, font_object));
+    }
     if (status == QWIR_OK) status = qw_xps_assign(imp, object, "order",
         qwir_value_int(imp->next_order));
     if (status == QWIR_OK) status = qw_xps_assign(imp, object, "x",
@@ -1484,6 +1571,7 @@ QwirStatus qwir_xps_import_qwir(QwirContext *context,
     *out_snapshot = NULL;
     if (context == NULL || ids == NULL || data == NULL || size == 0u ||
         ids->page == QWIR_TYPE_ID_NONE || ids->image == QWIR_TYPE_ID_NONE ||
+        ids->font == QWIR_TYPE_ID_NONE ||
         ids->rect_fill == QWIR_TYPE_ID_NONE || ids->image_draw == QWIR_TYPE_ID_NONE ||
         ids->glyph_draw == QWIR_TYPE_ID_NONE || ids->issue == QWIR_TYPE_ID_NONE) {
         return QWIR_E_INVALID_ARGUMENT;
@@ -1513,6 +1601,8 @@ QwirStatus qwir_xps_import_qwir(QwirContext *context,
     }
     for (i = 0; i < imp.image_count; ++i) free(imp.images[i].source);
     free(imp.images);
+    for (i = 0; i < imp.font_count; ++i) free(imp.fonts[i].source);
+    free(imp.fonts);
     if (imp.zip != NULL) qw_zip_close(imp.zip);
     if (imp.zip_arena != NULL) qw_arena_destroy(imp.zip_arena);
     qwir_snapshot_release(root);

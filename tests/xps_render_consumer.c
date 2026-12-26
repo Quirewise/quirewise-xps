@@ -478,9 +478,84 @@ static QwRenderStatus px_draw_image(void *u, void *c, const QgrMatrix *m,
     return QW_RENDER_STATUS_OK;
 }
 
-static const QwRenderBackend consumer_backend = {
-    (size_t)sizeof(QwRenderBackend),
-    QW_RENDER_BACKEND_ABI_VERSION,
+static QwRenderStatus px_draw_glyphs(void *u, void *c, const QgrMatrix *m,
+                                     const QgrGlyphRun *run) {
+    PixelCtx *ctx = (PixelCtx *)c;
+    size_t g, s;
+    (void)u;
+    if (run == NULL || run->paint_mode != QGR_TEXT_FILL ||
+        run->blend_mode != QGR_BLEND_NORMAL || run->glyphs == NULL ||
+        run->segments == NULL || run->glyph_count == 0u) {
+        return QW_RENDER_STATUS_ERR_UNSUPPORTED;
+    }
+    ctx->path_count = 0u;
+    for (g = 0u; g < run->glyph_count; ++g) {
+        const QgrPlacedGlyph *placed = &run->glyphs[g];
+        QgrMatrix p = placed->placement;
+        QgrMatrix combined;
+        double cur_x = 0.0, cur_y = 0.0;
+        if (placed->segment_count == 0u ||
+            placed->first_segment > run->segment_count ||
+            placed->segment_count > run->segment_count - placed->first_segment) {
+            return QW_RENDER_STATUS_ERR_UNSUPPORTED;
+        }
+        combined.a = m->a * p.a + m->c * p.b;
+        combined.b = m->b * p.a + m->d * p.b;
+        combined.c = m->a * p.c + m->c * p.d;
+        combined.d = m->b * p.c + m->d * p.d;
+        combined.e = m->a * p.e + m->c * p.f + m->e;
+        combined.f = m->b * p.e + m->d * p.f + m->f;
+        for (s = 0u; s < placed->segment_count; ++s) {
+            const QgrGlyphSegment *segment =
+                &run->segments[placed->first_segment + s];
+            QwRenderStatus status;
+            if (segment->verb == QGR_GLYPH_MOVE) {
+                status = px_path_append(ctx, &combined, segment->xy[0],
+                                        segment->xy[1], 1);
+                if (status != QW_RENDER_STATUS_OK) return status;
+                cur_x = segment->xy[0];
+                cur_y = segment->xy[1];
+            } else if (segment->verb == QGR_GLYPH_LINE) {
+                status = px_path_append(ctx, &combined, segment->xy[0],
+                                        segment->xy[1], 0);
+                if (status != QW_RENDER_STATUS_OK) return status;
+                cur_x = segment->xy[0];
+                cur_y = segment->xy[1];
+            } else if (segment->verb == QGR_GLYPH_QUAD) {
+                int step;
+                for (step = 1; step <= 12; ++step) {
+                    double t = step / 12.0, omt = 1.0 - t;
+                    double qx = omt * omt * cur_x +
+                                2.0 * omt * t * segment->xy[0] +
+                                t * t * segment->xy[2];
+                    double qy = omt * omt * cur_y +
+                                2.0 * omt * t * segment->xy[1] +
+                                t * t * segment->xy[3];
+                    status = px_path_append(ctx, &combined, qx, qy, 0);
+                    if (status != QW_RENDER_STATUS_OK) return status;
+                }
+                cur_x = segment->xy[2];
+                cur_y = segment->xy[3];
+            } else if (segment->verb == QGR_GLYPH_CLOSE) {
+                /* qwr_path_coverage closes each subpath at the next move/end. */
+            } else {
+                return QW_RENDER_STATUS_ERR_UNSUPPORTED;
+            }
+        }
+    }
+    {
+        QwRenderStatus status = px_fill(u, ctx, m, QGR_FILL_RULE_NONZERO,
+                                        run->fill, run->fill_alpha,
+                                        run->blend_mode);
+        ctx->path_count = 0u;
+        return status;
+    }
+}
+
+static const QwRenderGlyphBackend consumer_backend = {
+    {
+    (size_t)sizeof(QwRenderGlyphBackend),
+    QW_RENDER_GLYPH_BACKEND_ABI_VERSION,
     0x58505335u,
     "xps-m5-software",
     1u,
@@ -493,6 +568,8 @@ static const QwRenderBackend consumer_backend = {
     px_draw_image, px_draw_gradient, px_draw_mesh,
     px_group_begin, px_unsupported3,
     px_mask_open, px_mask_commit, px_mask_abort
+    },
+    px_draw_glyphs
 };
 
 static uint8_t *read_file(const char *name, size_t *out_size) {
@@ -869,6 +946,66 @@ static void test_edit_undo_save_reopen(QwirContext *ctx,
     qwir_snapshot_release(old_snapshot);
 }
 
+static uint64_t frame_fnv64(const QwRenderFrame *frame) {
+    uint64_t hash = UINT64_C(1469598103934665603);
+    size_t i;
+    for (i = 0u; i < frame->bytes; ++i) {
+        hash ^= frame->pixels[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+static void test_glyph_frame(QwirContext *ctx, const QwirXpsDialectIds *ids,
+                             QwReport *report) {
+    QwirSnapshot *snapshot = import_fixture(ctx, ids, "m5_glyphs.xps", report);
+    QwRenderFrame frame;
+    QwRenderStatus status;
+    int x, y, bad = 0, nonwhite = 0;
+    uint64_t hash;
+    memset(&frame, 0, sizeof(frame));
+    if (snapshot == NULL) return;
+    status = render_snapshot(snapshot, ids, 400, 300, 225.0, &frame, report);
+    CHECK(status == QW_RENDER_STATUS_OK, "embedded TrueType glyph page renders");
+    if (status != QW_RENDER_STATUS_OK) {
+        qwir_snapshot_release(snapshot);
+        return;
+    }
+    CHECK(qw_report_warning_count(report) == 0u,
+          "glyph rendering emits no not-projected warning");
+    CHECK(frame.ops_applied == 1u && frame.ops_skipped == 0u &&
+              qwrender_backend_name() != NULL,
+          "Render dispatched one DRAW_GLYPHS command to glyph-capable backend");
+    for (y = 0; y < 300; ++y) {
+        for (x = 0; x < 400; ++x) {
+            int first_box = x >= 40 && x < 72 && y >= 128 && y < 160;
+            int second_box = x >= 264 && x < 296 && y >= 128 && y < 160;
+            int white = pixel_is(&frame, x, y, 255, 255, 255, 255);
+            if (!white) ++nonwhite;
+            if (!first_box && !second_box && !white) ++bad;
+        }
+    }
+    CHECK(bad == 0, "every pixel outside the two glyph boxes stays opaque white");
+    CHECK(nonwhite > 300 && nonwhite < 1800,
+          "both anti-aliased triangles cover a plausible nonzero subset");
+    CHECK(pixel_is(&frame, 56, 156, 51, 102, 204, 255) &&
+              pixel_is(&frame, 280, 156, 51, 102, 204, 255),
+          "deep interior of both outlines is exact opaque fill color");
+    CHECK(pixel_is(&frame, 56, 155, 51, 102, 204, 255) &&
+              pixel_is(&frame, 280, 155, 51, 102, 204, 255),
+          "second scanline interior is covered for both placements");
+    CHECK(pixel_is(&frame, 40, 159, 51, 102, 204, 255) == 0 &&
+              pixel_is(&frame, 56, 128, 51, 102, 204, 255) == 0,
+          "edge and near-apex pixels carry partial coverage, not fake full fill");
+    hash = frame_fnv64(&frame);
+    CHECK(hash == UINT64_C(0xa2b4c7581baa8803),
+          "full 400x300 glyph frame matches the frozen first-verification digest");
+    printf("xps_render_consumer: glyph_frame_fnv64=%016llx nonwhite=%d\n",
+           (unsigned long long)hash, nonwhite);
+    qwrender_frame_free(&frame);
+    qwir_snapshot_release(snapshot);
+}
+
 int main(void) {
     QwirContext *ctx = NULL;
     QwirXpsDialectIds ids = QWIR_XPS_DIALECT_IDS_INIT;
@@ -882,13 +1019,14 @@ int main(void) {
           "consumer context and report create");
     if (ctx == NULL || report == NULL) return 1;
     CHECK(qwir_xps_register_dialect(ctx, &ids) == QWIR_OK, "dialect registers");
-    CHECK(qwrender_backend_register(&consumer_backend) == QW_RENDER_STATUS_OK &&
+    CHECK(qwrender_backend_register(&consumer_backend.base) == QW_RENDER_STATUS_OK &&
               qwrender_backend_available() != 0,
           "independent software backend registers");
     test_transform_frame(ctx, &ids, report);
     test_brush_frame(ctx, &ids, report);
     test_shared_frame(ctx, &ids, report);
     test_edit_undo_save_reopen(ctx, &ids, report);
+    test_glyph_frame(ctx, &ids, report);
 
     missing = import_fixture(ctx, &ids, "m5_missing_image.xps", report);
     CHECK(missing != NULL, "missing-image page imports");
@@ -916,7 +1054,7 @@ int main(void) {
         qwir_snapshot_release(missing);
     }
 
-    qwrender_backend_unregister(&consumer_backend);
+    qwrender_backend_unregister(&consumer_backend.base);
     qw_report_destroy(report);
     qwir_context_release(ctx);
     printf("xps_render_consumer: checks=%d failures=%d\n", checks, failures);

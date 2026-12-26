@@ -10,8 +10,9 @@ legacy Test `quirewise_xps` are unchanged. Build
 
 `Quirewise::XpsQwir` owns the XPS package reader for the new path, the
 `org.quirewise.xps` QWIR dialect and the projection into device-independent
-`QgrDisplayList` commands. It never includes a PDF header or links PDF/SDK
-targets. XPS is an OPC ZIP package: the root `fixedrepresentation`
+`QgrDisplayList` commands. The projection uses the standalone `Quirewise::Font`
+data API for embedded plain TrueType contours and advances. It never includes
+a PDF header or links PDF/SDK targets. XPS is an OPC ZIP package: the root `fixedrepresentation`
 relationship selects the FixedDocumentSequence; its `DocumentReference`
 elements select FixedDocuments in order; each FixedDocument's `PageContent`
 elements select FixedPages in document order. ZIP central-directory order is
@@ -19,9 +20,9 @@ not page order, and unreferenced `.fpage` entries are not pages.
 
 All public entry points are in `include/quirewise/xps/xps_ir.h`:
 
-- `qwir_xps_register_dialect` defines six custom types on a `QwirContext`
-  (`Page`, `Image`, `RectFill`, `ImageDraw`, `GlyphDraw`, `Issue`). It is
-  idempotence-free like other IR registration: a second call returns
+- `qwir_xps_register_dialect` defines seven custom types on a `QwirContext`
+  (`Page`, `Image`, `Font`, `RectFill`, `ImageDraw`, `GlyphDraw`, `Issue`). It is
+  not idempotent like other IR registration: a second call returns
   `QWIR_E_DUPLICATE`. The returned ids are context-local.
 - `qwir_xps_import_qwir` reads one complete package from caller memory into a
   new QWIR snapshot, normally revision 2. Raw part bytes are copied into IR
@@ -30,7 +31,7 @@ All public entry points are in `include/quirewise/xps/xps_ir.h`:
 - `qwir_xps_page_to_graphics` projects one `Page.order` value to a fresh
   finished `QgrDisplayList`; the caller destroys it with
   `qgr_display_list_destroy`. Image payloads are copied into Graphics
-  resources. The target uses only public IR, Graphics, Core and Types APIs.
+  resources. The target uses only public IR, Graphics, Font, Core and Types APIs.
 
 The consumer registers any `QwRenderBackend` it owns and calls
 `qwrender_graphics`. Render's scheduler, clipping/save-restore ordering and
@@ -55,10 +56,25 @@ diagnosed and that visual subtree is skipped rather than drawn incorrectly.
 `GlyphDraw.x/y` is the transformed glyph run origin in points;
 `font_size` is the transformed `FontRenderingEmSize` in points. Unicode
 `UnicodeString` bytes, including combining marks and non-BMP scalars, are
-retained verbatim in QWIR. `GlyphDraw` currently records positions and text;
-the projected Graphics list does not synthesize outlines. Projection emits an
-`xps.glyphs_not_projected` warning for each retained glyph and still emits
-the supported rectangle/image commands on that page.
+retained verbatim in QWIR. A `Glyphs` element with a `FontUri` resolving to an
+embedded plain TrueType part creates one shared `Font` resource (`media_type =
+font/ttf`, raw sfnt `data`, normalized `source`) and sets the optional
+`GlyphDraw.font` object reference. Missing font parts create an Issue and no
+phantom Font; `.odttf` obfuscation and non-TrueType programs are diagnosed as
+unsupported at import.
+
+During projection a `GlyphDraw` with a valid `Font` resource and `font/ttf`
+payload becomes one Graphics `DRAW_GLYPHS` command. Each Unicode scalar maps
+through the Font cmap to a glyph id; the Font `hmtx` advance (1/1000 em)
+advances the pen, and each simple/composite TrueType outline is normalized to
+em space and encoded as real MOVE/LINE/QUAD/CLOSE contour segments. Placements
+carry `font_size` in points, the translated baseline in y-up Graphics space
+and the 1/1000 advance. The run carries the solid fill color and alpha.
+Unicode scalars are processed one-for-one without surrogate-pair ligature
+shaping; XPS `Indices`/`AdvanceWidths`, bidi reordering and obfuscated fonts
+are outside this slice. A `GlyphDraw` without a supported embedded font, or a
+malformed glyph outline, produces `xps.glyphs_not_projected` and emits no
+fake run while the rest of the page still projects.
 
 ## Resource identity, edits and persistence
 
@@ -110,7 +126,9 @@ Codes currently emitted:
 | `xps.fill_unsupported` | fill value/brush is outside the solid/ImageBrush subset |
 | `xps.brush_unsupported` | missing source, unsupported Viewbox/Viewport or opacity |
 | `xps.resource_missing` | StaticResource key has no dictionary entry |
-| `xps.glyphs_unsupported` / `xps.glyphs_not_projected` | invalid glyph record at import / no outline program at projection |
+| `xps.font_missing` / `xps.font_unreadable` | embedded FontUri part absent / unreadable or empty |
+| `xps.font_unsupported` | obfuscated `.odttf` or malformed FontUri reference; text retained without font ref |
+| `xps.glyphs_unsupported` / `xps.glyphs_not_projected` | invalid glyph record at import / no supported embedded TrueType outline at projection |
 | `xps.element_unsupported` | unrecognized visual element, subtree not imported |
 
 Malformed OPC/ZIP/XML roots, missing sequence/fixed document, or a package
@@ -123,6 +141,7 @@ presented as a blank successful page.
 
 Out of scope for this candidate: XPS package writeback, stroke/fill rules for
 non-rectangular and curved paths, matrix contents for JPEG/TIFF/WDP image
-codecs, tiling/cropped Viewbox, nested Canvas resources, glyph outline
-generation, soft masks/transparency groups and signing. The legacy default
+codecs, tiling/cropped Viewbox, nested Canvas resources, obfuscated `.odttf`
+fonts, CFF/OpenType/TTC programs, glyph shaping/Indices/AdvanceWidths and
+vertical text, soft masks/transparency groups and signing. The legacy default
 provider is intentionally not redirected to this slice until M5 acceptance.

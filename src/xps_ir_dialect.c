@@ -21,6 +21,12 @@ static const QwirPropertyDecl qw_xps_image_props[] = {
     {"source", (QwirTypeId)QWIR_TYPE_STRING, QWIR_PROPERTY_REQUIRED},
 };
 
+static const QwirPropertyDecl qw_xps_font_props[] = {
+    {"media_type", (QwirTypeId)QWIR_TYPE_STRING, QWIR_PROPERTY_REQUIRED},
+    {"data", (QwirTypeId)QWIR_TYPE_BYTES, QWIR_PROPERTY_REQUIRED},
+    {"source", (QwirTypeId)QWIR_TYPE_STRING, QWIR_PROPERTY_REQUIRED},
+};
+
 /* page is filled with the registered Page type before definition. */
 static const QwirPropertyDecl qw_xps_rect_fill_props[] = {
     {"page", QWIR_TYPE_ID_NONE, QWIR_PROPERTY_REQUIRED},
@@ -56,6 +62,7 @@ static const QwirPropertyDecl qw_xps_image_draw_props[] = {
 
 static const QwirPropertyDecl qw_xps_glyph_draw_props[] = {
     {"page", QWIR_TYPE_ID_NONE, QWIR_PROPERTY_REQUIRED},
+    {"font", QWIR_TYPE_ID_NONE, 0u},
     {"order", (QwirTypeId)QWIR_TYPE_INT, QWIR_PROPERTY_REQUIRED},
     {"x", (QwirTypeId)QWIR_TYPE_LENGTH, QWIR_PROPERTY_REQUIRED},
     {"y", (QwirTypeId)QWIR_TYPE_LENGTH, QWIR_PROPERTY_REQUIRED},
@@ -123,6 +130,12 @@ QwirStatus qwir_xps_register_dialect(QwirContext *context,
     if (status != QWIR_OK) {
         goto failed;
     }
+    status = qw_xps_define(context, QWIR_TYPE_KIND_RESOURCE, "Font",
+                           qw_xps_font_props, QW_XPS_ARRAY_LEN(qw_xps_font_props),
+                           &ids.font);
+    if (status != QWIR_OK) {
+        goto failed;
+    }
 
     memcpy(props, qw_xps_rect_fill_props, sizeof(qw_xps_rect_fill_props));
     props[0].type = ids.page;
@@ -144,6 +157,7 @@ QwirStatus qwir_xps_register_dialect(QwirContext *context,
 
     memcpy(props, qw_xps_glyph_draw_props, sizeof(qw_xps_glyph_draw_props));
     props[0].type = ids.page;
+    props[1].type = ids.font;
     status = qw_xps_define(context, QWIR_TYPE_KIND_OBJECT, "GlyphDraw", props,
                            QW_XPS_ARRAY_LEN(qw_xps_glyph_draw_props),
                            &ids.glyph_draw);

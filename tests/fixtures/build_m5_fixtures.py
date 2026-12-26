@@ -134,6 +134,78 @@ def solid_payload(r, g, b):
             chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
+def demo_ttf_payload():
+    """Tiny authored sfnt: cmap A->gid1 triangle, B->gid2 blank; units 1000.
+
+    This mirrors the synthetic test font authored in the Font package tests;
+    it is not a third-party font and is only XPS/Graphics test data.
+    """
+    font = bytearray(1024)
+
+    def w16(offset, value):
+        font[offset:offset + 2] = struct.pack(">H", value & 0xffff)
+
+    def w32(offset, value):
+        font[offset:offset + 4] = struct.pack(">I", value & 0xffffffff)
+
+    def i16(offset, value):
+        w16(offset, value)
+
+    def record(index, tag, offset, length):
+        r = 12 + index * 16
+        font[r:r + 4] = tag
+        w32(r + 4, 1)
+        w32(r + 8, offset)
+        w32(r + 12, length)
+
+    base, cmap, glyf = 128, 128, 192
+    loca, head, hhea, hmtx = 380, 276, 332, 368
+    w32(0, 0x00010000)
+    w16(4, 6)
+    glyph2, glyph3 = 30, 40
+    g = glyf
+    i16(g, 1); i16(g + 2, 0); i16(g + 4, 0)
+    i16(g + 6, 100); i16(g + 8, 100)
+    w16(g + 10, 2); w16(g + 12, 0)
+    font[g + 14] = 1; font[g + 15] = 1; font[g + 16] = 1
+    i16(g + 17, 0); i16(g + 19, 100); i16(g + 21, -50)
+    i16(g + 23, 0); i16(g + 25, 0); i16(g + 27, 100)
+    font[g + glyph2] = 0; font[g + glyph2 + 1] = 0
+    c = g + glyph3
+    i16(c, -1); w16(c + 10, 0x0023); w16(c + 12, 1)
+    i16(c + 14, 10); i16(c + 16, 20)
+    w16(c + 18, 0x0023); w16(c + 20, 1)
+    i16(c + 22, 100); i16(c + 24, 0)
+    w16(c + 26, 0x0083); w16(c + 28, 1)
+    i16(c + 30, -5); i16(c + 32, -5)
+    w16(loca + 0, 0); w16(loca + 2, 0)
+    w16(loca + 4, glyph2 // 2); w16(loca + 6, glyph3 // 2)
+    w16(loca + 8, (glyph3 + 42) // 2)
+    w32(head, 0x00010000); w16(head + 18, 1000)
+    i16(head + 40, 100); i16(head + 42, 100); w16(head + 50, 0)
+    w16(hhea + 34, 2)
+    w16(hmtx, 500); w16(hmtx + 4, 700)
+    w16(cmap, 0); w16(cmap + 2, 1)
+    w16(cmap + 4, 3); w16(cmap + 6, 1); w32(cmap + 8, 12)
+    s = cmap + 12
+    w16(s, 4); w16(s + 2, 32); w16(s + 4, 0)
+    w16(s + 6, 4); w16(s + 8, 4); w16(s + 10, 1); w16(s + 12, 0)
+    w16(s + 14, 66); w16(s + 16, 0xffff)
+    w16(s + 18, 0); w16(s + 20, 65); w16(s + 22, 0xffff)
+    w16(s + 24, (-64) & 0xffff); w16(s + 26, 1)
+    w16(s + 28, 0); w16(s + 30, 0)
+    record(0, b"cmap", cmap, 44)
+    record(1, b"glyf", glyf, 82)
+    record(2, b"head", head, 54)
+    record(3, b"hhea", hhea, 36)
+    record(4, b"hmtx", hmtx, 8)
+    record(5, b"loca", loca, 10)
+    return bytes(font[:392])
+
+
+DEMO_TTF = demo_ttf_payload()
+
+
 def brush_fixture():
     body = """ <Path Fill="#808080">
   <Path.Data><PathGeometry><PathFigure IsClosed="True">
@@ -255,8 +327,28 @@ def unsupported_fixture():
     package(HERE / "m5_unsupported.xps", parts)
 
 
+def glyph_fixture():
+    body = """ <Glyphs OriginX="40" OriginY="160" FontRenderingEmSize="320" FontUri="Resources/Fonts/demo.ttf" UnicodeString="AA" Fill="#3366CC"/>"""
+    parts = {"[Content_Types].xml": CONTENT_TYPES, "_rels/.rels": ROOT_RELS,
+             "FixedDocumentSequence.fdseq": FDSEQ,
+             "Documents/1/FixedDocument.fdoc": fdoc(["Pages/1.fpage"], 400, 300),
+             "Documents/1/Pages/1.fpage": fpage(body),
+             "Documents/1/Pages/Resources/Fonts/demo.ttf": DEMO_TTF}
+    package(HERE / "m5_glyphs.xps", parts)
+
+
+def glyph_missing_font_fixture():
+    body = """ <Glyphs OriginX="40" OriginY="160" FontRenderingEmSize="320" FontUri="Resources/Fonts/absent.ttf" UnicodeString="AA" Fill="#3366CC"/>"""
+    parts = {"[Content_Types].xml": CONTENT_TYPES, "_rels/.rels": ROOT_RELS,
+             "FixedDocumentSequence.fdseq": FDSEQ,
+             "Documents/1/FixedDocument.fdoc": fdoc(["Pages/1.fpage"], 400, 300),
+             "Documents/1/Pages/1.fpage": fpage(body)}
+    package(HERE / "m5_font_missing.xps", parts)
+
+
 if __name__ == "__main__":
     (HERE / "cyan.png").write_bytes(solid_payload(0, 255, 255))
+    (HERE / "demo.ttf").write_bytes(DEMO_TTF)
     order_fixture()
     text_fixture()
     brush_fixture()
@@ -264,3 +356,5 @@ if __name__ == "__main__":
     transform_fixture()
     missing_fixtures()
     unsupported_fixture()
+    glyph_fixture()
+    glyph_missing_font_fixture()

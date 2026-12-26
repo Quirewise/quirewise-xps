@@ -282,6 +282,104 @@ static void test_legacy_image_fixture(QwirContext *context,
     qw_report_destroy(report);
 }
 
+static void test_glyph_font(QwirContext *context, const QwirXpsDialectIds *ids) {
+    QwReport *report = qw_report_create();
+    QwirSnapshot *snapshot = NULL;
+    QwirObjectId glyph, font, page;
+    QgrDisplayList *graphics = NULL;
+    QwirValue value;
+    if (!load_ok(context, ids, "m5_glyphs.xps", report, &snapshot)) return;
+    CHECK(qw_report_warning_count(report) == 0u && count_type(snapshot, ids->issue) == 0u,
+          "embedded authored TrueType fixture imports without issues");
+    CHECK(count_type(snapshot, ids->font) == 1u && ids->font != QWIR_TYPE_ID_NONE &&
+              count_type(snapshot, ids->glyph_draw) == 1u,
+          "one Font resource and one GlyphDraw are retained");
+    font = nth_of_type(snapshot, ids->font, 0u);
+    glyph = nth_of_type(snapshot, ids->glyph_draw, 0u);
+    page = page_with_order(snapshot, ids, 0u);
+    value = prop(snapshot, glyph, "font");
+    CHECK(value.kind == QWIR_VALUE_OBJECT_REF && value.as.object == font,
+          "GlyphDraw references the embedded Font resource object");
+    value = prop(snapshot, font, "media_type");
+    CHECK(value_is_string(&value, "font/ttf"), "Font resource media type");
+    value = prop(snapshot, font, "source");
+    CHECK(value_is_string(&value, "Documents/1/Pages/Resources/Fonts/demo.ttf"),
+          "FontUri normalized to the embedded OPC font part");
+    value = prop(snapshot, font, "data");
+    CHECK(value.kind == QWIR_VALUE_BYTES && value.as.bytes.size == 392u &&
+              value.as.bytes.data != NULL,
+          "raw authored sfnt bytes retained in QWIR");
+    check_glyph(snapshot, ids, 0u, page, 0, 30.0, 120.0, 240.0, "AA");
+    qw_report_reset(report);
+    CHECK(qwir_xps_page_to_graphics(snapshot, ids, 0u, &graphics, report) ==
+              QW_STATUS_OK && graphics != NULL,
+          "embedded font glyph page projects to Graphics");
+    CHECK(qw_report_warning_count(report) == 0u,
+          "projected glyph run emits no omission warning");
+    CHECK(graphics != NULL && qgr_display_list_command_count(graphics) == 1u,
+          "one DRAW_GLYPHS command for one XPS Glyphs run");
+    if (graphics != NULL && qgr_display_list_command_count(graphics) == 1u) {
+        const QgrDisplayCommand *command = qgr_display_list_command_at(graphics, 0u);
+        const QgrGlyphRun *run = command != NULL ? command->data.glyph_run : NULL;
+        CHECK(command != NULL && command->kind == QGR_COMMAND_DRAW_GLYPHS && run != NULL,
+              "command is a placed scalable glyph run");
+        if (run != NULL) {
+            CHECK(run->paint_mode == QGR_TEXT_FILL && run->glyph_count == 2u &&
+                      run->segment_count == 8u && run->fill_alpha == 1.0 &&
+                      near(run->fill[0], 51.0 / 255.0) &&
+                      near(run->fill[1], 102.0 / 255.0) &&
+                      near(run->fill[2], 204.0 / 255.0),
+                  "run carries fill paint and two triangular glyph outlines");
+            CHECK(run->glyphs[0].glyph_id == 1u && run->glyphs[0].advance_1000 == 700u &&
+                      run->glyphs[0].first_segment == 0u && run->glyphs[0].segment_count == 4u &&
+                      run->glyphs[1].glyph_id == 1u && run->glyphs[1].first_segment == 4u &&
+                      run->glyphs[1].segment_count == 4u,
+                  "cmap and hmtx resolve both A glyphs to gid 1 with advance 700");
+            CHECK(near(run->glyphs[0].placement.a, 240.0) &&
+                      near(run->glyphs[0].placement.d, 240.0) &&
+                      near(run->glyphs[0].placement.e, 30.0) &&
+                      near(run->glyphs[0].placement.f, 105.0) &&
+                      near(run->glyphs[1].placement.e, 198.0) &&
+                      near(run->glyphs[1].placement.f, 105.0),
+                  "placements use converted point size, baseline flip and hmtx advance");
+            CHECK(run->segments[0].verb == QGR_GLYPH_MOVE &&
+                      run->segments[1].verb == QGR_GLYPH_LINE &&
+                      run->segments[2].verb == QGR_GLYPH_LINE &&
+                      run->segments[3].verb == QGR_GLYPH_CLOSE &&
+                      near(run->segments[1].xy[0], 0.1) &&
+                      near(run->segments[2].xy[0], 0.05) &&
+                      near(run->segments[2].xy[1], 0.1),
+                  "TrueType contour converted to em-space move/line/line/close");
+        }
+    }
+    qgr_display_list_destroy(graphics);
+    qwir_snapshot_release(snapshot);
+
+    qw_report_reset(report);
+    if (load_ok(context, ids, "m5_font_missing.xps", report, &snapshot)) {
+        QwirValue probe;
+        glyph = nth_of_type(snapshot, ids->glyph_draw, 0u);
+        CHECK(report_has_code(report, "xps.font_missing") &&
+                  qw_report_warning_count(report) == 1u,
+              "missing embedded FontUri part is diagnosed");
+        CHECK(count_type(snapshot, ids->font) == 0u && count_type(snapshot, ids->issue) == 1u &&
+                  qwir_snapshot_get_property(snapshot, glyph, "font", &probe) == QWIR_E_NOT_FOUND,
+              "missing font creates no phantom Font or optional font reference");
+        qw_report_reset(report);
+        graphics = NULL;
+        CHECK(qwir_xps_page_to_graphics(snapshot, ids, 0u, &graphics, report) ==
+                  QW_STATUS_OK && graphics != NULL,
+              "Text without a font still projects an empty supported list");
+        CHECK(graphics != NULL && qgr_display_list_command_count(graphics) == 0u &&
+                  report_has_code(report, "xps.font_missing") &&
+                  report_has_code(report, "xps.glyphs_not_projected"),
+              "missing font is re-reported and glyph outline is not fabricated");
+        qgr_display_list_destroy(graphics);
+        qwir_snapshot_release(snapshot);
+    }
+    qw_report_destroy(report);
+}
+
 static void test_unicode(QwirContext *context, const QwirXpsDialectIds *ids) {
     static const char *const texts[3] = {
         "A\xe4\xb8\xad\xf0\x9f\x98\x80" "B",
@@ -691,7 +789,8 @@ int main(void) {
                         ? diagnostic->message : "(none)");
         }
         CHECK(registered == QWIR_OK &&
-              ids.page != QWIR_TYPE_ID_NONE && ids.issue != QWIR_TYPE_ID_NONE,
+              ids.page != QWIR_TYPE_ID_NONE && ids.font != QWIR_TYPE_ID_NONE &&
+              ids.issue != QWIR_TYPE_ID_NONE,
               "XPS dialect registers");
     }
     first_ids = ids;
@@ -701,6 +800,7 @@ int main(void) {
     CHECK(qwrender_backend_available() == 0, "Render has no implicit backend");
     test_legacy_sample(context, &ids);
     test_legacy_image_fixture(context, &ids);
+    test_glyph_font(context, &ids);
     test_order_and_units(context, &ids);
     test_unicode(context, &ids);
     test_brush_clip(context, &ids);

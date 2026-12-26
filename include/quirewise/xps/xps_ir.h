@@ -13,13 +13,15 @@
  *   Page (OBJECT)       width,height Length; order Int; source String;
  *                       present Bool; xml Bytes
  *   Image (RESOURCE)    media_type String; data Bytes; source String
+ *   Font (RESOURCE)     media_type String; data Bytes; source String
  *   RectFill (OBJECT)   page ObjectRef Page; order Int; x,y,width,height
  *                       Length; r,g,b,alpha Float; optional clip_x,clip_y,
  *                       clip_width,clip_height Length (all four or none)
  *   ImageDraw (OBJECT)  page ObjectRef Page; order Int; image ObjectRef Image;
  *                       x,y,width,height Length; opacity Float; optional
  *                       clip_* Length (all four or none)
- *   GlyphDraw (OBJECT)  page ObjectRef Page; order Int; x,y Length;
+ *   GlyphDraw (OBJECT)  page ObjectRef Page; optional font ObjectRef Font;
+ *                       order Int; x,y Length;
  *                       font_size Length; text String; font_uri String;
  *                       r,g,b,alpha Float; optional clip_* Length
  *   Issue (OBJECT)      page ObjectRef Page; order Int; code String;
@@ -42,7 +44,9 @@
  * compressed-part bytes as decoded, including unsupported markup.
  *
  * Supported import subset: OPC root fixedrepresentation -> fdseq
- * DocumentReference -> fdoc PageContent order -> fpage; Glyphs text runs;
+ * DocumentReference -> fdoc PageContent order -> fpage; Glyphs text runs
+ * (an embedded plain `.ttf` FontUri becomes a Font resource and optional
+ * GlyphDraw.font reference; missing parts are diagnosed);
  * solid Path fills and ImageBrush fills whose PathGeometry is an axis-aligned
  * rectangle; ImageBrush ImageSource and inline/resource-dictionary
  * StaticResource references; Canvas RenderTransform composed of scale and
@@ -54,12 +58,17 @@
  * with no snapshot.
  *
  * `qwir_xps_page_to_graphics` projects a Page to a finished QgrDisplayList
- * using only IR and Graphics public APIs.  RectFills become transformed RECT
+ * using only public IR, Graphics and Font APIs.  RectFills become transformed RECT
  * + FILL commands; ImageDraws become shared DRAW_IMAGE commands; clips use
- * SAVE + RECT + CLIP + RESTORE.  GlyphDraws are currently reported as
- * `xps.glyphs_not_projected` warnings and omitted from the display list
- * because this target has no font outline program; their positions and text
- * remain in the QWIR snapshot.  A missing Page returns ERR_FORMAT.  The
+ * SAVE + RECT + CLIP + RESTORE.  A GlyphDraw with a Font resource containing
+ * a plain TrueType sfnt becomes one DRAW_GLYPHS run with real quadratic
+ * contour segments and one placed glyph per Unicode scalar; glyph advances
+ * use the font's hmtx values.  GlyphDraws without an embedded
+ * plain TrueType font, or with a malformed/unsupported font, are diagnosed
+ * with `xps.glyphs_not_projected` and omitted from the display list while
+ * their text and positions remain in QWIR.  Complex shaping, XPS Indices/
+ * AdvanceWidths, CFF/Type1 and obfuscated `.odttf` fonts are outside this
+ * slice and never silently substituted.  A missing Page returns ERR_FORMAT.  The
  * caller owns the finished list and destroys it with qgr_display_list_destroy.
  */
 #ifndef QUIREWISE_XPS_XPS_IR_H
@@ -95,16 +104,17 @@ extern "C" {
 typedef struct QwirXpsDialectIds {
     QwirTypeId page;
     QwirTypeId image;
+    QwirTypeId font;
     QwirTypeId rect_fill;
     QwirTypeId image_draw;
     QwirTypeId glyph_draw;
     QwirTypeId issue;
 } QwirXpsDialectIds;
 
-#define QWIR_XPS_DIALECT_IDS_INIT { 0u, 0u, 0u, 0u, 0u, 0u }
+#define QWIR_XPS_DIALECT_IDS_INIT { 0u, 0u, 0u, 0u, 0u, 0u, 0u }
 
 /*
- * Defines the six dialect types in the order Page, Image, RectFill,
+ * Defines the seven dialect types in the order Page, Image, Font, RectFill,
  * ImageDraw, GlyphDraw, Issue.  Returns QWIR_E_DUPLICATE if already defined;
  * out_ids is zeroed on every failure.  No allocation remains owned by Xps.
  */

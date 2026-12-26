@@ -10,6 +10,8 @@ set(QUIREWISE_IR_SOURCE_DIR "" CACHE PATH
     "quirewise-ir source tree used by the optional QWIR target")
 set(QUIREWISE_GRAPHICS_SOURCE_DIR "" CACHE PATH
     "quirewise-graphics source tree used by the optional QWIR target")
+set(QUIREWISE_FONT_SOURCE_DIR "" CACHE PATH
+    "quirewise-font source tree used by the optional QWIR target")
 set(QUIREWISE_RENDER_SOURCE_DIR "" CACHE PATH
     "quirewise-render source tree used by the optional QWIR tests")
 set(QUIREWISE_RASTER_SOURCE_DIR "" CACHE PATH
@@ -107,6 +109,14 @@ if(QUIREWISE_XPS_BUILD_QWIR)
             find_package(QuirewiseGraphics CONFIG REQUIRED)
         endif()
     endif()
+    if(NOT TARGET Quirewise::Font)
+        if(QUIREWISE_FONT_SOURCE_DIR)
+            add_subdirectory("${QUIREWISE_FONT_SOURCE_DIR}"
+                "${CMAKE_CURRENT_BINARY_DIR}/quirewise-font")
+        else()
+            find_package(QuirewiseFont CONFIG REQUIRED)
+        endif()
+    endif()
 
     add_library(quirewise_xps_qwir ${QW_LIBRARY_TYPE}
         src/xps_ir_dialect.c
@@ -126,7 +136,7 @@ if(QUIREWISE_XPS_BUILD_QWIR)
             "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
             "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
     target_link_libraries(quirewise_xps_qwir
-        PUBLIC Quirewise::Ir Quirewise::Graphics Quirewise::Core
+        PUBLIC Quirewise::Ir Quirewise::Graphics Quirewise::Font Quirewise::Core
         PRIVATE Quirewise::Types)
     if(QUIREWISE_BUILD_SHARED)
         target_compile_definitions(quirewise_xps_qwir

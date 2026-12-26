@@ -1,6 +1,8 @@
 /* M5 XPS QWIR -> Graphics projection. No PDF or SDK type is involved. */
 #include "quirewise/xps/xps_ir.h"
 
+#include "quirewise/font/font.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -313,34 +315,290 @@ static QwStatus qw_xps_emit_image(QwXpsProjector *p, QwirObjectId object,
     return status;
 }
 
-static QwStatus qw_xps_skip_glyph(QwXpsProjector *p, QwirObjectId object) {
+static QwStatus qw_xps_warn_glyph(QwXpsProjector *p, const char *detail) {
+    if (p->report != NULL) {
+        QwStatus warned = qw_report_add_warning(
+            p->report, "xps.glyphs_not_projected",
+            detail, p->page_source != NULL ? p->page_source : "xps");
+        if (warned == QW_STATUS_ERR_OUT_OF_MEMORY) return QW_STATUS_ERR_OUT_OF_MEMORY;
+    }
+    return QW_STATUS_OK;
+}
+
+static int qw_xps_utf8_next(const uint8_t *data, size_t size, size_t *pos,
+                            uint32_t *out) {
+    uint32_t cp;
+    size_t need, i;
+    uint8_t first;
+    if (*pos >= size) return 0;
+    first = data[(*pos)++];
+    if (first < 0x80u) { *out = first; return 1; }
+    if ((first & 0xE0u) == 0xC0u) { cp = first & 0x1Fu; need = 1u; }
+    else if ((first & 0xF0u) == 0xE0u) { cp = first & 0x0Fu; need = 2u; }
+    else if ((first & 0xF8u) == 0xF0u) { cp = first & 0x07u; need = 3u; }
+    else return 0;
+    if (*pos + need > size) return 0;
+    for (i = 0u; i < need; ++i) {
+        uint8_t next = data[(*pos)++];
+        if ((next & 0xC0u) != 0x80u) return 0;
+        cp = (cp << 6) | (next & 0x3Fu);
+    }
+    if ((need == 1u && cp < 0x80u) || (need == 2u && cp < 0x800u) ||
+        (need == 3u && cp < 0x10000u) || cp > 0x10FFFFu ||
+        (cp >= 0xD800u && cp <= 0xDFFFu)) return 0;
+    *out = cp;
+    return 1;
+}
+
+static QwStatus qw_xps_append_segment(QgrGlyphSegment **segments,
+                                      size_t *count, size_t *capacity,
+                                      uint32_t verb, double x0, double y0,
+                                      double x1, double y1, double x2, double y2) {
+    QgrGlyphSegment *grown;
+    if (*count == *capacity) {
+        size_t next = *capacity == 0u ? 32u : *capacity * 2u;
+        grown = (QgrGlyphSegment *)realloc(*segments, next * sizeof(*grown));
+        if (grown == NULL) return QW_STATUS_ERR_OUT_OF_MEMORY;
+        *segments = grown;
+        *capacity = next;
+    }
+    memset(&(*segments)[*count], 0, sizeof(**segments));
+    (*segments)[*count].verb = verb;
+    (*segments)[*count].xy[0] = x0;
+    (*segments)[*count].xy[1] = y0;
+    (*segments)[*count].xy[2] = x1;
+    (*segments)[*count].xy[3] = y1;
+    (*segments)[*count].xy[4] = x2;
+    (*segments)[*count].xy[5] = y2;
+    ++*count;
+    return QW_STATUS_OK;
+}
+
+/* Converts TrueType points to em-normalized Graphics contour verbs. */
+static QwStatus qw_xps_append_outline(const QwfOutline *outline, double inv_upem,
+                                      QgrGlyphSegment **segments,
+                                      size_t *segment_count, size_t *segment_capacity,
+                                      size_t *out_first, size_t *out_count) {
+    size_t first_point = 0u, contour;
+    *out_first = *segment_count;
+    for (contour = 0u; contour < outline->contour_count; ++contour) {
+        size_t last = outline->contour_end[contour];
+        size_t start, end, index;
+        double sx, sy, px = 0.0, py = 0.0;
+        int pending = 0;
+        QwStatus status = QW_STATUS_OK;
+        if (last >= outline->count) break;
+        start = first_point;
+        end = last + 1u;
+        if (outline->on_curve[first_point]) {
+            sx = outline->x[first_point] * inv_upem;
+            sy = outline->y[first_point] * inv_upem;
+            ++start;
+        } else if (outline->on_curve[last]) {
+            sx = outline->x[last] * inv_upem;
+            sy = outline->y[last] * inv_upem;
+            --end;
+        } else {
+            sx = ((outline->x[last] + outline->x[first_point]) * 0.5) * inv_upem;
+            sy = ((outline->y[last] + outline->y[first_point]) * 0.5) * inv_upem;
+        }
+        status = qw_xps_append_segment(segments, segment_count, segment_capacity,
+                                       QGR_GLYPH_MOVE, sx, sy, 0.0, 0.0, 0.0, 0.0);
+        if (status != QW_STATUS_OK) return status;
+        for (index = start; index < end; ++index) {
+            double x = outline->x[index] * inv_upem;
+            double y = outline->y[index] * inv_upem;
+            if (outline->on_curve[index]) {
+                if (pending) {
+                    status = qw_xps_append_segment(segments, segment_count,
+                        segment_capacity, QGR_GLYPH_QUAD, px * inv_upem,
+                        py * inv_upem, x, y, 0.0, 0.0);
+                    pending = 0;
+                } else {
+                    status = qw_xps_append_segment(segments, segment_count,
+                        segment_capacity, QGR_GLYPH_LINE, x, y, 0.0, 0.0, 0.0, 0.0);
+                }
+            } else {
+                if (pending) {
+                    status = qw_xps_append_segment(segments, segment_count,
+                        segment_capacity, QGR_GLYPH_QUAD, px * inv_upem,
+                        py * inv_upem, ((px + outline->x[index]) * 0.5) * inv_upem,
+                        ((py + outline->y[index]) * 0.5) * inv_upem, 0.0, 0.0);
+                    if (status != QW_STATUS_OK) return status;
+                }
+                pending = 1;
+                px = outline->x[index];
+                py = outline->y[index];
+                status = QW_STATUS_OK;
+            }
+            if (status != QW_STATUS_OK) return status;
+        }
+        if (pending) {
+            status = qw_xps_append_segment(segments, segment_count,
+                segment_capacity, QGR_GLYPH_QUAD, px * inv_upem, py * inv_upem,
+                sx, sy, 0.0, 0.0);
+            if (status != QW_STATUS_OK) return status;
+        }
+        status = qw_xps_append_segment(segments, segment_count, segment_capacity,
+                                       QGR_GLYPH_CLOSE, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        if (status != QW_STATUS_OK) return status;
+        first_point = last + 1u;
+    }
+    *out_count = *segment_count - *out_first;
+    return *out_count == 0u ? QW_STATUS_ERR_UNSUPPORTED : QW_STATUS_OK;
+}
+
+static QwStatus qw_xps_emit_glyphs(QwXpsProjector *p, QwirObjectId object) {
     double x, y, size, r, g, b, alpha;
-    QwirValue text, font_uri;
+    QwirValue text, font_uri, media_value, data_value;
+    QwirValue font_ref = {0};
     QwXpsClip clip;
     QwStatus status;
+    QgrGlyphSegment *segments = NULL;
+    QgrPlacedGlyph *glyphs = NULL;
+    size_t segment_count = 0u, segment_capacity = 0u;
+    size_t glyph_count = 0u, glyph_capacity = 0u;
+    size_t pos = 0u, scalar_index = 0u;
+    int outline_failed = 0;
+    uint32_t scalar;
+    double pen_x;
+    const uint8_t *font_data;
+    size_t font_size;
+    uint16_t upem;
+    uint64_t font_identity = UINT64_C(1469598103934665603);
+    QgrMatrix identity = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+
     if (!qw_xps_get_length(p, object, "x", &x) ||
         !qw_xps_get_length(p, object, "y", &y) ||
-        !qw_xps_get_length(p, object, "font_size", &size) ||
-        size <= 0.0 ||
+        !qw_xps_get_length(p, object, "font_size", &size) || size <= 0.0 ||
         !qw_xps_get_float(p, object, "r", &r) ||
         !qw_xps_get_float(p, object, "g", &g) ||
         !qw_xps_get_float(p, object, "b", &b) ||
         !qw_xps_get_float(p, object, "alpha", &alpha) ||
+        r < 0.0 || r > 1.0 || g < 0.0 || g > 1.0 || b < 0.0 || b > 1.0 ||
+        alpha < 0.0 || alpha > 1.0 ||
         !qw_xps_prop(p, object, "text", QWIR_VALUE_STRING, &text) ||
         !qw_xps_prop(p, object, "font_uri", QWIR_VALUE_STRING, &font_uri)) {
         return QW_STATUS_ERR_FORMAT;
     }
     status = qw_xps_read_clip(p, object, &clip);
     if (status != QW_STATUS_OK) return status;
-    (void)x; (void)y; (void)r; (void)g; (void)b; (void)alpha; (void)text; (void)font_uri;
-    if (p->report != NULL) {
-        QwStatus warned = qw_report_add_warning(
-            p->report, "xps.glyphs_not_projected",
-            "Glyphs text/position is retained in QWIR; no outline program is projected in this target",
-            p->page_source != NULL ? p->page_source : "xps");
-        if (warned == QW_STATUS_ERR_OUT_OF_MEMORY) return QW_STATUS_ERR_OUT_OF_MEMORY;
+    (void)font_uri;
+    {
+        QwirStatus qs = qwir_snapshot_get_property(p->snapshot, object, "font", &font_ref);
+        if (qs == QWIR_E_NOT_FOUND ||
+            (qs == QWIR_OK && (font_ref.kind != QWIR_VALUE_OBJECT_REF ||
+                               font_ref.type != p->ids->font))) {
+            return qw_xps_warn_glyph(p,
+                "Glyphs has no embedded plain TrueType font; text/position retained, run not projected");
+        }
+        if (qs != QWIR_OK) return QW_STATUS_ERR_FORMAT;
     }
-    return QW_STATUS_OK;
+    if (!qw_xps_prop(p, font_ref.as.object, "media_type", QWIR_VALUE_STRING, &media_value) ||
+        !qw_xps_prop(p, font_ref.as.object, "data", QWIR_VALUE_BYTES, &data_value) ||
+        data_value.as.bytes.data == NULL || data_value.as.bytes.size == 0u ||
+        media_value.as.string.data == NULL ||
+        media_value.as.string.size != 8u ||
+        memcmp(media_value.as.string.data, "font/ttf", 8u) != 0) {
+        return qw_xps_warn_glyph(p, "embedded Font resource is not plain TrueType data; run not projected");
+    }
+    font_data = data_value.as.bytes.data;
+    font_size = data_value.as.bytes.size;
+    upem = qwf_truetype_units_per_em(font_data, font_size);
+    if (upem == 0u) {
+        return qw_xps_warn_glyph(p, "embedded TrueType units-per-em unavailable; run not projected");
+    }
+    pen_x = x;
+    while (pos < text.as.string.size) {
+        uint32_t gid, advance;
+        if (!qw_xps_utf8_next((const uint8_t *)text.as.string.data,
+                              text.as.string.size, &pos, &scalar)) {
+            status = QW_STATUS_ERR_FORMAT;
+            goto done;
+        }
+        gid = qwf_truetype_gid_for_code(font_data, font_size, scalar);
+        advance = qwf_truetype_advance_1000(font_data, font_size, gid);
+        if (gid != 0u) {
+            QwfOutline outline;
+            size_t first, count;
+            memset(&outline, 0, sizeof(outline));
+            if (!qwf_truetype_outline(font_data, font_size, gid, &outline)) {
+                outline_failed = 1;
+            } else if (outline.contour_count > 0u && outline.count > 0u) {
+                QwStatus appended = qw_xps_append_outline(
+                    &outline, 1.0 / (double)upem, &segments, &segment_count,
+                    &segment_capacity, &first, &count);
+                if (appended == QW_STATUS_OK) {
+                    if (glyph_count == glyph_capacity) {
+                        size_t grown_capacity = glyph_capacity == 0u ? 8u : glyph_capacity * 2u;
+                        QgrPlacedGlyph *grown = (QgrPlacedGlyph *)realloc(
+                            glyphs, grown_capacity * sizeof(*grown));
+                        if (grown == NULL) {
+                            qwf_outline_free(&outline);
+                            status = QW_STATUS_ERR_OUT_OF_MEMORY;
+                            goto done;
+                        }
+                        glyphs = grown;
+                        glyph_capacity = grown_capacity;
+                    }
+                    memset(&glyphs[glyph_count], 0, sizeof(glyphs[glyph_count]));
+                    glyphs[glyph_count].glyph_id = gid;
+                    glyphs[glyph_count].cluster = scalar_index;
+                    glyphs[glyph_count].first_segment = first;
+                    glyphs[glyph_count].segment_count = count;
+                    glyphs[glyph_count].placement.a = size;
+                    glyphs[glyph_count].placement.d = size;
+                    glyphs[glyph_count].placement.e = pen_x;
+                    glyphs[glyph_count].placement.f = p->page_height - y;
+                    glyphs[glyph_count].advance_1000 = advance;
+                    ++glyph_count;
+                } else if (appended == QW_STATUS_ERR_OUT_OF_MEMORY) {
+                    qwf_outline_free(&outline);
+                    status = appended;
+                    goto done;
+                }
+            }
+            qwf_outline_free(&outline);
+        }
+        pen_x += ((double)advance / 1000.0) * size;
+        ++scalar_index;
+    }
+    if (outline_failed) {
+        status = qw_xps_warn_glyph(p,
+            "embedded font outlines could not be decoded; glyph run not projected");
+        goto done;
+    }
+    if (glyph_count == 0u) {
+        status = qw_xps_warn_glyph(p, "embedded font maps no drawable outlines for this text; run not projected");
+        goto done;
+    }
+    {
+        size_t i;
+        for (i = 0u; i < font_size; ++i) {
+            font_identity ^= font_data[i];
+            font_identity *= UINT64_C(1099511628211);
+        }
+    }
+    status = qw_xps_begin_clip(p, &clip);
+    if (status != QW_STATUS_OK) goto done;
+    status = qw_xps_step(qgr_display_list_set_transform(p->list, &identity));
+    if (status == QW_STATUS_OK)
+        status = qw_xps_step(qgr_display_list_set_fill_color(p->list, r, g, b));
+    if (status == QW_STATUS_OK)
+        status = qw_xps_step(qgr_display_list_set_fill_alpha(p->list, alpha));
+    if (status == QW_STATUS_OK)
+        status = qw_xps_step(qgr_display_list_set_blend_mode(p->list, QGR_BLEND_NORMAL));
+    if (status == QW_STATUS_OK)
+        status = qw_xps_step(qgr_display_list_draw_glyphs_with_font(
+            p->list, segments, segment_count, glyphs, glyph_count,
+            QGR_TEXT_FILL, 0u, font_size, font_identity));
+    if (status == QW_STATUS_OK) status = qw_xps_end_clip(p, &clip);
+    if (status == QW_STATUS_OK) ++p->commands_emitted;
+
+done:
+    free(segments);
+    free(glyphs);
+    return status;
 }
 
 static QwStatus qw_xps_report_stored_issues(QwXpsProjector *p,
@@ -395,6 +653,7 @@ QwStatus qwir_xps_page_to_graphics(const QwirSnapshot *snapshot,
     *out_graphics = NULL;
     if (snapshot == NULL || ids == NULL ||
         ids->page == QWIR_TYPE_ID_NONE || ids->image == QWIR_TYPE_ID_NONE ||
+        ids->font == QWIR_TYPE_ID_NONE ||
         ids->rect_fill == QWIR_TYPE_ID_NONE || ids->image_draw == QWIR_TYPE_ID_NONE ||
         ids->glyph_draw == QWIR_TYPE_ID_NONE || ids->issue == QWIR_TYPE_ID_NONE) {
         return QW_STATUS_ERR_INVALID_ARGUMENT;
@@ -487,7 +746,7 @@ QwStatus qwir_xps_page_to_graphics(const QwirSnapshot *snapshot,
             status = qw_xps_emit_image(&p, draws[i].object, &images,
                                        &image_count, &image_capacity);
         } else {
-            status = qw_xps_skip_glyph(&p, draws[i].object);
+            status = qw_xps_emit_glyphs(&p, draws[i].object);
         }
         if (status != QW_STATUS_OK) goto cleanup;
     }
