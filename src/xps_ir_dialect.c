@@ -13,6 +13,7 @@ static const QwirPropertyDecl qw_xps_page_props[] = {
     {"source", (QwirTypeId)QWIR_TYPE_STRING, QWIR_PROPERTY_REQUIRED},
     {"present", (QwirTypeId)QWIR_TYPE_BOOL, QWIR_PROPERTY_REQUIRED},
     {"xml", (QwirTypeId)QWIR_TYPE_BYTES, QWIR_PROPERTY_REQUIRED},
+    {"core_properties_xml", (QwirTypeId)QWIR_TYPE_BYTES, 0u},
 };
 
 static const QwirPropertyDecl qw_xps_image_props[] = {

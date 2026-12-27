@@ -11,7 +11,7 @@
  * required.  Lengths are points and synthetic floats are dimensionless.
  *
  *   Page (OBJECT)       width,height Length; order Int; source String;
- *                       present Bool; xml Bytes
+ *                       present Bool; xml Bytes; optional core_properties_xml Bytes
  *   Image (RESOURCE)    media_type String; data Bytes; source String
  *   Font (RESOURCE)     media_type String; data Bytes; source String
  *   RectFill (OBJECT)   page ObjectRef Page; order Int; x,y,width,height
@@ -42,6 +42,16 @@
  * or unreadable; such a placeholder retains the referenced part and declared
  * size, carries no draws, and has at least one Issue.  `xml` holds the raw
  * compressed-part bytes as decoded, including unsupported markup.
+ *
+ * An internal OPC core properties relationship is stored once, on the first
+ * imported Page. The XML survives page reordering and is written unchanged to
+ * /docProps/core.xml. When deleting its owning Page, move the property to
+ * another Page to keep it. Duplicate owners or invalid core XML are rejected.
+ *
+ * Compatibility: earlier version-1 readers do not know core_properties_xml
+ * and reject snapshots containing it with QWIR_E_NOT_FOUND. Use XPS as the
+ * interchange format with those readers and keep the original package. A
+ * snapshot without the optional property remains compatible both ways.
  *
  * Supported import subset: OPC root fixedrepresentation -> fdseq
  * DocumentReference -> fdoc PageContent order -> fpage; Glyphs text runs
