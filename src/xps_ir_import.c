@@ -44,7 +44,7 @@ typedef struct QwXpsImport {
     unsigned font_serial, glyph_serial, issue_serial;
     int64_t next_order;
     char page_source[512];
-    QwirObjectId page_object;
+    QwirObjectId page_object, first_page;
 } QwXpsImport;
 
 static const char *qw_xps_local_name(const QwXmlNode *node) {
@@ -99,7 +99,8 @@ static int qw_xps_normalize_part(const char *base_part, const char *target,
         if (length == 1u && start[0] == '.') continue;
         if (length == 2u && start[0] == '.' && start[1] == '.') {
             if (segment_count == 0u) return 0;
-            used -= (size_t)(segments[segment_count - 1u] - out);
+            used = (size_t)(segments[segment_count - 1u] - out);
+            if (used) --used;
             --segment_count;
             continue;
         }
@@ -1129,6 +1130,7 @@ static QwirStatus qw_xps_page_placeholder(QwXpsImport *imp, uint32_t page_index,
                                  symbol, &page);
     if (status != QWIR_OK) return status;
     imp->page_object = page;
+    if (page_index == 0u) imp->first_page = page;
     (void)snprintf(imp->page_source, sizeof(imp->page_source), "%s", path);
     status = qw_xps_assign(imp, page, "width",
                            qwir_value_length(fallback_w * QW_XPS_DIP_TO_PT));
@@ -1198,6 +1200,7 @@ static QwirStatus qw_xps_parse_page(QwXpsImport *imp, uint32_t page_index,
                                  symbol, &page);
     if (status != QWIR_OK) goto done;
     imp->page_object = page;
+    if (page_index == 0u) imp->first_page = page;
     (void)snprintf(imp->page_source, sizeof(imp->page_source), "%s", path);
     status = qw_xps_assign(imp, page, "width",
                            qwir_value_length(width * QW_XPS_DIP_TO_PT));
@@ -1284,7 +1287,7 @@ static QwirStatus qw_xps_parse_package(QwXpsImport *imp, const uint8_t *data,
     QwArena *arena = NULL;
     QwXmlDoc *xml = NULL;
     const QwXmlNode *root;
-    char sequence_path[512] = "";
+    char sequence_path[512] = "", properties_path[512] = "";
     QwirStatus status = QWIR_E_CORRUPT;
     unsigned document_count = 0u;
     uint32_t page_count = 0u;
@@ -1308,28 +1311,24 @@ static QwirStatus qw_xps_parse_package(QwXpsImport *imp, const uint8_t *data,
         goto cleanup;
     }
     {
-        size_t stack_capacity = 128u, stack_count = 0u;
-        const QwXmlNode *stack[128];
-        stack[stack_count++] = qw_xml_root(xml);
-        while (stack_count > 0u && sequence_path[0] == '\0') {
-            const QwXmlNode *node = stack[--stack_count];
-            size_t i;
-            if (node->kind == QW_XML_ELEMENT &&
-                strcmp(qw_xps_local_name(node), "Relationship") == 0) {
-                const char *type = qw_xml_attr_any(node, "Type");
-                const char *target = qw_xml_attr_any(node, "Target");
-                if (type != NULL && target != NULL &&
-                    strstr(type, "fixedrepresentation") != NULL &&
-                    qw_xps_normalize_part(NULL, target, sequence_path,
-                                          sizeof(sequence_path))) {
-                    break;
-                }
-            }
-            for (i = node->child_count; i > 0u; --i) {
-                const QwXmlNode *child = node->children[i - 1u];
-                if (child->kind == QW_XML_ELEMENT && stack_count < stack_capacity) {
-                    stack[stack_count++] = child;
-                }
+        size_t i;
+        root = qw_xml_root(xml);
+        for (i = 0; i < root->child_count; ++i) {
+            const QwXmlNode *node = root->children[i];
+            const char *type, *target, *mode;
+            if (strcmp(qw_xps_local_name(node), "Relationship")) continue;
+            type = qw_xml_attr_any(node, "Type");
+            target = qw_xml_attr_any(node, "Target");
+            mode = qw_xml_attr_any(node, "TargetMode");
+            if (!type) continue;
+            if (!strcmp(type, QW_XPS_CORE_REL)) {
+                if (properties_path[0] || !qw_xps_unique_core_id(root, node) ||
+                    (mode && strcmp(mode, "Internal")) ||
+                    !qw_xps_normalize_part(NULL, target, properties_path,
+                                           sizeof(properties_path))) goto cleanup;
+            } else if (!sequence_path[0] && strstr(type, "fixedrepresentation")) {
+                if (!qw_xps_normalize_part(NULL, target, sequence_path,
+                                           sizeof(sequence_path))) goto cleanup;
             }
         }
     }
@@ -1413,7 +1412,18 @@ static QwirStatus qw_xps_parse_package(QwXpsImport *imp, const uint8_t *data,
         }
     }
     if (document_count == 0u || page_count == 0u) status = QWIR_E_CORRUPT;
-    else status = QWIR_OK;
+    else if (properties_path[0]) {
+        QwBuffer core;
+        if (qw_xps_read_part(imp, properties_path, &core, &error) != 1)
+            status = QWIR_E_CORRUPT;
+        else {
+            status = qw_xps_check_core_xml(core.data, core.size);
+            if (status == QWIR_OK)
+                status = qw_xps_assign(imp, imp->first_page, "core_properties_xml",
+                                       qwir_value_bytes(core.data, core.size));
+            qw_buffer_free(&core);
+        }
+    } else status = QWIR_OK;
 
 cleanup:
     if (xml != NULL) qw_xml_close(xml);

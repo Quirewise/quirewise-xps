@@ -797,6 +797,29 @@ static void test_invalid_and_allocation_failures(QwirContext *context,
           "all managed allocations return to the pre-test baseline");
 }
 
+static void test_properties(QwirContext *context, const QwirXpsDialectIds *ids) {
+    QwirSnapshot *first = NULL, *again = NULL;
+    uint8_t *data = NULL;
+    size_t size = 0u;
+    QwirValue original, restored;
+    if (!load_ok(context, ids, "m5_properties.xps", NULL, &first)) return;
+    original = prop(first, page_with_order(first, ids, 0), "core_properties_xml");
+    CHECK(bytes_contain(&original, "Paper &amp; Ink"), "OPC title imported");
+    CHECK(qwir_xps_export_qwir(first, ids, &data, &size) == QWIR_OK &&
+          qwir_xps_import_qwir(context, ids, data, size, &again, NULL) == QWIR_OK,
+          "core properties relationship survives export");
+    if (again) {
+        restored = prop(again, page_with_order(again, ids, 0), "core_properties_xml");
+        CHECK(original.kind == QWIR_VALUE_BYTES && restored.kind == QWIR_VALUE_BYTES &&
+              original.as.bytes.size == restored.as.bytes.size &&
+              !memcmp(original.as.bytes.data, restored.as.bytes.data, original.as.bytes.size),
+              "core properties XML round-trips byte for byte");
+        qwir_snapshot_release(again);
+    }
+    qwir_xps_export_free(data);
+    qwir_snapshot_release(first);
+}
+
 int main(void) {
     QwirContext *context = NULL;
     QwirXpsDialectIds ids = QWIR_XPS_DIALECT_IDS_INIT;
@@ -825,6 +848,7 @@ int main(void) {
               ids.page == QWIR_TYPE_ID_NONE, "duplicate registration rejected");
     ids = first_ids;
     CHECK(qwrender_backend_available() == 0, "Render has no implicit backend");
+    test_properties(context, &ids);
     test_legacy_sample(context, &ids);
     test_legacy_image_fixture(context, &ids);
     test_glyph_font(context, &ids);

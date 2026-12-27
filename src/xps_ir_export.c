@@ -2,6 +2,7 @@
 #include "quirewise/xps/xps_ir.h"
 
 #include "quirewise/core/zip_write.h"
+#include "xps_ir_util.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -536,14 +537,12 @@ static const char qw_xps_export_content_types[] =
     " <Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>\n"
     " <Default Extension=\"tif\" ContentType=\"image/tiff\"/>\n"
     " <Default Extension=\"wdp\" ContentType=\"image/vnd.ms-photo\"/>\n"
-    " <Default Extension=\"ttf\" ContentType=\"application/x-font-ttf\"/>\n"
-    "</Types>\n";
+    " <Default Extension=\"ttf\" ContentType=\"application/x-font-ttf\"/>\n";
 
 static const char qw_xps_export_root_rels[] =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
     "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n"
-    " <Relationship Id=\"rId1\" Type=\"http://schemas.microsoft.com/xps/2005/06/fixedrepresentation\" Target=\"/FixedDocumentSequence.fdseq\"/>\n"
-    "</Relationships>\n";
+    " <Relationship Id=\"rId1\" Type=\"http://schemas.microsoft.com/xps/2005/06/fixedrepresentation\" Target=\"/FixedDocumentSequence.fdseq\"/>\n";
 
 static const char qw_xps_export_sequence[] =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -556,7 +555,8 @@ QwirStatus qwir_xps_export_qwir(const QwirSnapshot *snapshot,
                                 uint8_t **out_data, size_t *out_size) {
     QwXpsExport export;
     QwBuffer *page_xml = NULL;
-    QwBuffer document;
+    QwBuffer document, types, rels;
+    QwirValue core = {0};
     QwBuffer output;
     QwArena *arena = NULL;
     QwZipWriter *writer = NULL;
@@ -575,6 +575,8 @@ QwirStatus qwir_xps_export_qwir(const QwirSnapshot *snapshot,
     export.snapshot = snapshot;
     export.ids = ids;
     qw_buffer_init(&document);
+    qw_buffer_init(&types);
+    qw_buffer_init(&rels);
     qw_buffer_init(&output);
     status = qw_xps_export_collect(&export);
     if (status != QWIR_OK) goto done;
@@ -620,11 +622,36 @@ QwirStatus qwir_xps_export_qwir(const QwirSnapshot *snapshot,
     if (arena == NULL) { status = QWIR_E_NOMEM; goto done; }
     writer = qw_zip_writer_create(arena);
     if (writer == NULL) { status = QWIR_E_NOMEM; goto done; }
-    if (qw_zip_writer_add(writer, "[Content_Types].xml",
-                          qw_xps_export_content_types,
-                          sizeof(qw_xps_export_content_types) - 1u) != QW_STATUS_OK ||
-        qw_zip_writer_add(writer, "_rels/.rels", qw_xps_export_root_rels,
-                          sizeof(qw_xps_export_root_rels) - 1u) != QW_STATUS_OK ||
+    for (i = 0u; i < export.page_count; ++i) {
+        QwirValue value;
+        status = qwir_snapshot_get_property(snapshot, export.pages[i].object,
+                                            "core_properties_xml", &value);
+        if (status == QWIR_E_NOT_FOUND) continue;
+        if (status != QWIR_OK || value.kind != QWIR_VALUE_BYTES ||
+            core.kind == QWIR_VALUE_BYTES) { status = QWIR_E_CORRUPT; goto done; }
+        status = qw_xps_check_core_xml(value.as.bytes.data, value.as.bytes.size);
+        if (status != QWIR_OK) goto done;
+        core = value;
+    }
+    status = qw_xps_export_text(&types, qw_xps_export_content_types);
+    if (status == QWIR_OK) status = qw_xps_export_text(&rels, qw_xps_export_root_rels);
+    if (status != QWIR_OK) goto done;
+    if (core.kind == QWIR_VALUE_BYTES) {
+        status = qw_xps_export_text(&types,
+            " <Override PartName=\"/docProps/core.xml\" "
+            "ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>\n");
+        if (status == QWIR_OK) status = qw_xps_export_text(&rels,
+            " <Relationship Id=\"rId2\" Type=\"" QW_XPS_CORE_REL "\" Target=\"/docProps/core.xml\"/>\n");
+        if (status != QWIR_OK) goto done;
+    }
+    status = qw_xps_export_text(&types, "</Types>\n");
+    if (status == QWIR_OK) status = qw_xps_export_text(&rels, "</Relationships>\n");
+    if (status != QWIR_OK) goto done;
+    if (qw_zip_writer_add(writer, "[Content_Types].xml", types.data, types.size) != QW_STATUS_OK ||
+        qw_zip_writer_add(writer, "_rels/.rels", rels.data, rels.size) != QW_STATUS_OK ||
+        (core.kind == QWIR_VALUE_BYTES &&
+         qw_zip_writer_add(writer, "docProps/core.xml", core.as.bytes.data,
+                           core.as.bytes.size) != QW_STATUS_OK) ||
         qw_zip_writer_add(writer, "FixedDocumentSequence.fdseq", qw_xps_export_sequence,
                           sizeof(qw_xps_export_sequence) - 1u) != QW_STATUS_OK ||
         qw_zip_writer_add(writer, "Documents/1/FixedDocument.fdoc", document.data,
@@ -660,6 +687,8 @@ done:
     free(export.pages);
     free(export.draws);
     free(export.resources);
+    qw_buffer_free(&types);
+    qw_buffer_free(&rels);
     qw_buffer_free(&document);
     qw_buffer_free(&output);
     if (arena != NULL) qw_arena_destroy(arena);

@@ -74,6 +74,23 @@ def package(path, parts, order=None):
             archive.writestr(info, parts[name].encode("utf-8") if isinstance(parts[name], str) else parts[name])
 
 
+def properties_fixture():
+    core = ('<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Paper &amp; Ink</dc:title></cp:coreProperties>')
+    rel = ('<Relationship Id="metadata" Type="http://schemas.openxmlformats.org/package/2006/relationships/'
+           'metadata/core-properties" Target="Properties/book.xml"/>')
+    mime = ('<Override PartName="/Properties/book.xml" '
+            'ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>')
+    package(HERE / "m5_properties.xps", {
+        "[Content_Types].xml": CONTENT_TYPES.replace("</Types>", mime + "</Types>"),
+        "_rels/.rels": ROOT_RELS.replace("</Relationships>", rel + "</Relationships>"),
+        "FixedDocumentSequence.fdseq": FDSEQ,
+        "Documents/1/FixedDocument.fdoc": fdoc(["Pages/1.fpage"]),
+        "Documents/1/Pages/1.fpage": fpage(""),
+        "Properties/book.xml": core,
+    })
+
+
 def order_fixture():
     first = fpage(' <Glyphs OriginX="40" OriginY="60" FontRenderingEmSize="20" UnicodeString="FIRST PAGE"/>', 320, 240)
     second = fpage(' <Glyphs OriginX="40" OriginY="60" FontRenderingEmSize="20" UnicodeString="SECOND PAGE"/>', 500, 360)
@@ -358,6 +375,7 @@ def escape_fixture():
 if __name__ == "__main__":
     (HERE / "cyan.png").write_bytes(solid_payload(0, 255, 255))
     (HERE / "demo.ttf").write_bytes(DEMO_TTF)
+    properties_fixture()
     order_fixture()
     text_fixture()
     brush_fixture()
