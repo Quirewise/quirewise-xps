@@ -1,0 +1,12 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(QuirewiseCore CONFIG)
+find_dependency(QuirewiseTypes CONFIG)
+find_dependency(QuirewiseIr CONFIG)
+find_dependency(QuirewiseGraphics CONFIG)
+find_dependency(QuirewiseFont CONFIG)
+
+include("${CMAKE_CURRENT_LIST_DIR}/QuirewiseXpsQwirTargets.cmake")
+
+check_required_components(QuirewiseXps)
